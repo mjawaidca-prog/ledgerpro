@@ -11,13 +11,9 @@ import { getTaxUiContext, previewTaxDraft } from '@/lib/tax/ui-service';
 import { postTaxDocument, TaxPostingError, type TaxLineSelection } from '@/lib/tax/posting-service';
 
 import { withReviewedDocumentRequest } from '@/lib/tax/document-request';
+import { allocateInvoiceId, withUniqueIdRetry } from '@/lib/document-number';
 
 export const dynamic = 'force-dynamic';
-
-function generateInvoiceId(): string {
-  const seq = Math.floor(Math.random() * 9000) + 1000;
-  return `INV-${seq}`;
-}
 
 
 
@@ -245,7 +241,7 @@ export async function POST(req: NextRequest) {
         Number(invoice.taxAmount),
         Number(invoice.total),
         companyId,
-        undefined,
+        client,
         fx ? { currency, fxRate: fx.fxRate } : undefined,
       );
     }
@@ -268,7 +264,15 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json(result, { status: 201 });
     }
-    const { data: invoice, taxPosting } = await saveDocument(db, generateInvoiceId());
+    // Sequential per-company number, allocated and saved in one
+    // transaction: on a P2002 race the whole save (document + journal
+    // posting) rolls back and retries with the next number.
+    const { data: invoice, taxPosting } = await withUniqueIdRetry(() =>
+      db.$transaction(
+        async (tx) => saveDocument(tx, await allocateInvoiceId(tx, companyId)),
+        { maxWait: 10000, timeout: 30000 },
+      ),
+    );
 
     // Notify if sent (overdue check will happen later via scheduled task)
     if (requestedStatus === 'sent') {

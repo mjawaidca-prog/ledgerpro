@@ -18,7 +18,7 @@ jest.mock('@/lib/db', () => ({
     receipt: { findFirst: jest.fn(), update: jest.fn() },
     company: { findUnique: jest.fn() },
     contact: { findFirst: jest.fn(), create: jest.fn() },
-    bill: { create: jest.fn() },
+    bill: { create: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     transaction: { findMany: jest.fn() },
     chartOfAccount: { findFirst: jest.fn() },
   },

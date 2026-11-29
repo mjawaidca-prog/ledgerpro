@@ -10,7 +10,8 @@ const postLegacy = jest.fn();
 jest.mock('@/lib/db', () => ({ db: {
   contact: { findUnique: jest.fn().mockResolvedValue({ name: 'Vendor', currency: 'CAD' }) },
   company: { findUnique: jest.fn().mockResolvedValue({ currency: 'CAD' }) },
-  bill: { create: (...args: unknown[]) => createBill(...args), update: (...args: unknown[]) => updateBill(...args), delete: (...args: unknown[]) => deleteBill(...args) },
+  bill: { create: (...args: unknown[]) => createBill(...args), update: (...args: unknown[]) => updateBill(...args), delete: (...args: unknown[]) => deleteBill(...args), findMany: jest.fn().mockResolvedValue([]) },
+  $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(require('@/lib/db').db),
 } }));
 jest.mock('@/lib/api-helpers', () => ({
   requireCompany: jest.fn().mockResolvedValue({ companyId: 'company', userId: 'owner', error: null }),

@@ -9,13 +9,9 @@ import { resolveDocumentFx, FxValidationError } from '@/lib/fx/document';
 import { getTaxUiContext, previewTaxDraft } from '@/lib/tax/ui-service';
 import { postTaxDocument, TaxPostingError, type TaxLineSelection } from '@/lib/tax/posting-service';
 import { withReviewedDocumentRequest } from '@/lib/tax/document-request';
+import { allocateBillId, withUniqueIdRetry } from '@/lib/document-number';
 
 export const dynamic = 'force-dynamic';
-
-function generateBillId(kind: 'bill' | 'expense'): string {
-  const seq = Math.floor(Math.random() * 9000) + 1000;
-  return kind === 'bill' ? `BILL-${seq}` : `EXP-${seq}`;
-}
 
 export async function GET(req: NextRequest) {
   try {
@@ -231,7 +227,7 @@ export async function POST(req: NextRequest) {
         Number(bill.taxAmount),
         Number(bill.total),
         companyId,
-        undefined,
+        client,
         fx ? { currency, fxRate: fx.fxRate } : undefined,
         Number(importTaxAmount ?? 0) > 0 ? Number(importTaxAmount) : undefined
       );
@@ -255,7 +251,15 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json(result, { status: 201 });
     }
-    const { data: bill, taxPosting } = await saveDocument(db, generateBillId(billData.kind));
+    // Sequential per-company number, allocated and saved in one
+    // transaction: on a P2002 race the whole save (document + journal
+    // posting) rolls back and retries with the next number.
+    const { data: bill, taxPosting } = await withUniqueIdRetry(() =>
+      db.$transaction(
+        async (tx) => saveDocument(tx, await allocateBillId(tx, companyId, billData.kind)),
+        { maxWait: 10000, timeout: 30000 },
+      ),
+    );
 
     await auditLog(companyId, userId, 'bill.create', 'bill', bill.id, { after: bill });
 
