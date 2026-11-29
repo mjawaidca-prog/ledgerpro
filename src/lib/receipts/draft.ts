@@ -23,6 +23,7 @@
  * lines sum EXACTLY to the net (subtotal) and lines + tax == total.
  */
 import { db } from '@/lib/db';
+import { allocateBillId } from '@/lib/document-number';
 import { closedPeriodGuard } from '@/lib/api-helpers';
 import { round2 } from './parse';
 import type { ExtractedLineItem } from './ocr-provider';
@@ -160,9 +161,7 @@ export async function suggestCategoryFromHistory(
   return null;
 }
 
-function generateExpenseId(): string {
-  return `EXP-${Math.floor(Math.random() * 9000) + 1000}`;
-}
+
 
 /**
  * Create the draft expense for an extracted receipt. Returns the bill
@@ -257,7 +256,7 @@ export async function createDraftExpenseFromReceipt(args: {
     try {
       bill = await db.bill.create({
         data: {
-          id: generateExpenseId(),
+          id: await allocateBillId(db, args.companyId, 'expense'),
           companyId: args.companyId,
           kind: 'expense',
           vendorId: vendor.id,
@@ -282,8 +281,9 @@ export async function createDraftExpenseFromReceipt(args: {
         include: { lineItems: { orderBy: { sortOrder: 'asc' } } },
       });
     } catch (err: any) {
-      // EXP-#### ids are random 4-digit (the bills route's own scheme);
-      // a primary-key collision just means roll again.
+      // EXP-#### ids are allocated sequentially per company; a
+      // primary-key collision means a concurrent create won the same
+      // number — recompute and try again.
       if (err?.code !== 'P2002' || attempt === 2) throw err;
     }
   }
