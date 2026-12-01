@@ -20,6 +20,12 @@ function isPublicPath(pathname: string) {
     // The Plaid webhook authenticates with its own signature verification
     // JWT — no dashboard session involved.
     pathname.startsWith('/api/plaid/webhook') ||
+    // The Stripe webhook authenticates with Stripe's own signature
+    // verification (constructEvent in the route) — no dashboard session
+    // involved. Without this exemption withAuth 307-redirects Stripe's
+    // deliveries to the sign-in page and no event ever lands (Nov 28 –
+    // Dec 1, 2026: 11/11 failed, incl. Syed's checkout completions).
+    pathname === '/api/stripe/webhook' ||
     // Cron performs its own CRON_SECRET check; it has no dashboard cookie.
     pathname === '/api/plaid/sync-cron' ||
     pathname === '/api/webhooks/deliver-cron' ||
