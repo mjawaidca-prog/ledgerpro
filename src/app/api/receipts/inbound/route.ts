@@ -4,6 +4,7 @@ import { createReceiptFromUpload } from '@/lib/receipts/service';
 import {
   normalizeInboundPayload,
   decodeAttachment,
+  downloadBrevoAttachment,
   resolveInboxCompany,
   inboundSecretOk,
   guessMimeType,
@@ -84,9 +85,19 @@ export async function POST(req: NextRequest) {
     const accepted: string[] = [];
     const rejected: { fileName: string; error: string }[] = [];
     for (const att of email.attachments.slice(0, MAX_ATTACHMENTS)) {
-      const buffer = decodeAttachment(att);
+      // Inline bodies decode directly; Brevo-style attachments carry
+      // only a DownloadToken, so fetch the bytes from the provider.
+      let buffer = decodeAttachment(att);
+      if (!buffer && att.downloadToken) {
+        buffer = await downloadBrevoAttachment(att.downloadToken);
+      }
       if (!buffer) {
-        rejected.push({ fileName: att.fileName, error: 'Attachment body could not be decoded.' });
+        rejected.push({
+          fileName: att.fileName,
+          error: att.downloadToken
+            ? 'Attachment could not be downloaded from the email provider.'
+            : 'Attachment body could not be decoded.',
+        });
         continue;
       }
       try {

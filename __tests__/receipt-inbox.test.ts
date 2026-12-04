@@ -31,6 +31,7 @@ import {
   extractInboxToken,
   inboxAddressForToken,
   normalizeInboundPayload,
+  downloadBrevoAttachment,
   guessMimeType,
   inboundSecretOk,
   getOrCreateInboxAddress,
@@ -112,21 +113,49 @@ describe('magic inbox — pure helpers', () => {
     expect(email!.attachments[0]).toMatchObject({ fileName: 'staples.pdf', mimeType: 'application/pdf' });
   });
 
-  test('normalizes a Brevo-style items payload', () => {
+  test('normalizes a Brevo items payload — attachments are token-only (no inline body)', () => {
+    // The REAL Brevo shape (developers.brevo.com/docs/inbound-parse-webhooks):
+    // attachments carry metadata + a DownloadToken, never the bytes.
+    // The first version of the normalizer expected an inline `Content`
+    // field and silently dropped every Brevo attachment — the Dec 4,
+    // 2026 end-to-end test landed with accepted 0 / rejected 0.
     const email = normalizeInboundPayload({
       items: [
         {
-          To: [{ Address: `receipts+${TOKEN}@inbox.nexvarlab.com` }],
-          From: { Address: 'bookkeeper@example.com' },
+          To: [{ Name: '', Address: `receipts+${TOKEN}@inbox.nexvarlab.com` }],
+          From: { Name: 'Bookkeeper', Address: 'bookkeeper@example.com' },
           Subject: 'Receipt',
-          Attachments: [{ Name: 'photo.jpg', ContentType: 'image/jpeg', Content: 'aGVsbG8=' }],
+          Attachments: [
+            {
+              Name: 'test-receipt-magic-inbox.pdf',
+              ContentType: 'application/pdf',
+              ContentLength: 892,
+              ContentID: 'f_mx99h9ib0',
+              DownloadToken: 'tok-abc-123',
+            },
+          ],
         },
       ],
     });
     expect(email).not.toBeNull();
     expect(email!.to).toEqual([`receipts+${TOKEN}@inbox.nexvarlab.com`]);
     expect(email!.from).toBe('bookkeeper@example.com');
-    expect(email!.attachments[0]).toMatchObject({ fileName: 'photo.jpg', mimeType: 'image/jpeg' });
+    expect(email!.attachments).toHaveLength(1);
+    expect(email!.attachments[0]).toMatchObject({
+      fileName: 'test-receipt-magic-inbox.pdf',
+      mimeType: 'application/pdf',
+      contentBase64: '',
+      downloadToken: 'tok-abc-123',
+    });
+  });
+
+  test('drops attachments that carry neither a body nor a download token', () => {
+    const email = normalizeInboundPayload({
+      to: `receipts+${TOKEN}@inbox.nexvarlab.com`,
+      attachments: [{ fileName: 'ghost.pdf', contentType: 'application/pdf' }],
+    });
+    expect(email).not.toBeNull();
+    expect(email!.attachments).toHaveLength(0);
   });
 
   test('payloads with no recipient normalize to null', () => {
@@ -148,6 +177,43 @@ describe('magic inbox — pure helpers', () => {
     expect(inboundSecretOk(null)).toBe(false);
     expect(inboundSecretOk('wrong')).toBe(false);
     expect(inboundSecretOk('s3cret-value')).toBe(true);
+  });
+
+  describe('downloadBrevoAttachment', () => {
+    const realFetch = global.fetch;
+    beforeEach(() => {
+      delete process.env.BREVO_API_KEY;
+    });
+    afterEach(() => {
+      global.fetch = realFetch;
+      delete process.env.BREVO_API_KEY;
+    });
+
+    test('returns null without calling fetch when no API key is configured', async () => {
+      global.fetch = jest.fn();
+      await expect(downloadBrevoAttachment('tok-abc-123')).resolves.toBeNull();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    test('fetches the bytes from the Brevo attachment endpoint with the api-key header', async () => {
+      process.env.BREVO_API_KEY = 'test-key';
+      const bytes = new TextEncoder().encode('%PDF-fake');
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        arrayBuffer: async () => bytes.buffer,
+      });
+      const buf = await downloadBrevoAttachment('tok-abc-123');
+      expect(buf?.toString()).toBe('%PDF-fake');
+      const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+      expect(url).toBe('https://api.brevo.com/v3/inbound/attachments/tok-abc-123');
+      expect(init.headers['api-key']).toBe('test-key');
+    });
+
+    test('returns null on a non-OK response (unknown or expired token)', async () => {
+      process.env.BREVO_API_KEY = 'test-key';
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404 });
+      await expect(downloadBrevoAttachment('tok-gone')).resolves.toBeNull();
+    });
   });
 });
 
