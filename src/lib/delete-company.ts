@@ -49,6 +49,7 @@ export const COMPANY_PURGE_DELEGATES = [
   'fixedAssetDisposal', // via fixedAsset.companyId (Phase 1 CCA register)
   'transferMatch', // must precede journalEntry (entries restrict-reference it)
   'journalEntry', // self-ref reversalOfId nulled first
+  'receiptMatchRejection', // Dec 2026 match proposals: references receipt + transaction — before both
   'receipt', // references transaction + chartOfAccount (SetNull): before both
   'receiptUploadLink', // references company + user (global) only
   'aiSuggestion', // Phase 2 AI categorization: references transaction — before it
@@ -172,7 +173,9 @@ export function companyPurgeSteps(companyId: string): PurgeStep[] {
     // Receipt-capture models: Receipt restrict-references nothing, but
     // its own FKs point at Transaction and ChartOfAccount (both SetNull)
     // — delete receipts before both parents, links any time before the
-    // company row itself.
+    // company row itself. Match rejections reference BOTH receipt and
+    // transaction, so they go first of the three.
+    { delegate: 'receiptMatchRejection', run: (tx) => tx.receiptMatchRejection.deleteMany(byCompany) },
     { delegate: 'receipt', run: (tx) => tx.receipt.deleteMany(byCompany) },
     { delegate: 'receiptUploadLink', run: (tx) => tx.receiptUploadLink.deleteMany(byCompany) },
 

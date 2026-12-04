@@ -37,6 +37,26 @@ interface ReceiptRow {
   } | null;
   extractedCurrency: string | null;
   draftBillId: string | null;
+  /** Match-proposal state from the server scorer (match-server.ts). */
+  matchProposal?:
+    | { state: 'confirmed'; transactionId: string }
+    | { state: 'none' }
+    | {
+        state: 'proposed';
+        transactionId: string;
+        score: number;
+        confidence: number;
+        tier: 'high' | 'likely';
+        reasons: string[];
+        transaction: {
+          id: string;
+          date: string;
+          description: string;
+          amount: number;
+          accountName: string | null;
+        };
+      }
+    | null;
 }
 
 /** Fields the AI read with low confidence get the reviewer's eye first. */
@@ -423,6 +443,69 @@ function ReceiptCard({
     }
   }
 
+  async function confirmProposal() {
+    const proposal = receipt.matchProposal;
+    if (!proposal || proposal.state !== 'proposed') return;
+    setBusy(true);
+    try {
+      // Persist any edits first so the attach uses the confirmed category.
+      await patch({
+        merchant: merchant || null,
+        date: date || null,
+        total: total === '' ? null : Number(total),
+        taxAmount: taxAmount === '' ? null : Number(taxAmount),
+        categoryId: categoryId || null,
+      });
+      const res = await fetch(`/api/receipts/${receipt.id}/match-proposals/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionId: proposal.transactionId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Confirming the match failed.');
+
+      const split = json.data?.suggestedSplit;
+      if (split) {
+        const sRes = await fetch(`/api/bank-transactions/${proposal.transactionId}/split`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ splits: [split], post: false }),
+        });
+        const sJson = await sRes.json();
+        if (!sRes.ok) throw new Error(sJson.error || 'Matched, but categorizing failed — categorize it from Banking.');
+        notify('Receipt matched and the transaction is categorized. Post it from Banking when you are ready.', true);
+      } else {
+        notify('Receipt matched to its bank transaction. Pick a category for the transaction from Banking.', true);
+      }
+      await onChanged();
+    } catch (e: any) {
+      notify(e.message, false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismissProposal() {
+    const proposal = receipt.matchProposal;
+    if (!proposal || proposal.state !== 'proposed') return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/receipts/${receipt.id}/match-proposals/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionId: proposal.transactionId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Dismissing the match failed.');
+      notify('Match dismissed — it will not be proposed again for this receipt.', true);
+      await onChanged();
+    } catch (e: any) {
+      notify(e.message, false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function createExpense() {
     setBusy(true);
     try {
@@ -564,6 +647,11 @@ function ReceiptCard({
             AI read failed
           </span>
         )}
+        {receipt.matchProposal?.state === 'proposed' && (
+          <span className="flex items-center gap-1 rounded-full bg-[#eef4ff] px-2 py-0.5 text-[11px] font-semibold text-[#2f4b9b]">
+            <Sparkles size={11} /> Match proposed
+          </span>
+        )}
         <span className="rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text)]">
           {receipt.status}
         </span>
@@ -644,6 +732,34 @@ function ReceiptCard({
               </Button>
             </div>
           ) : (
+            <>
+            {receipt.matchProposal?.state === 'proposed' && (
+              <div className="mb-3 rounded-lg border border-[#c7d6fb] bg-[#eef4ff] p-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Sparkles size={14} className="text-[#2f4b9b]" />
+                  <span className="text-sm text-[var(--text)]">
+                    <span className="font-semibold text-[var(--text-strong)]">Likely match:</span>{' '}
+                    {new Date(receipt.matchProposal.transaction.date + 'T12:00:00').toLocaleDateString('en-CA')} —{' '}
+                    {receipt.matchProposal.transaction.description} — {money(receipt.matchProposal.transaction.amount)}
+                    {receipt.matchProposal.transaction.accountName
+                      ? ` (${receipt.matchProposal.transaction.accountName})`
+                      : ''}{' '}
+                    · {Math.round(receipt.matchProposal.confidence * 100)}% confident
+                  </span>
+                  <Button size="sm" onClick={confirmProposal} disabled={busy}>
+                    <Check size={14} /> Confirm match
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={dismissProposal} disabled={busy}>
+                    <X size={14} /> Not this one
+                  </Button>
+                </div>
+                {receipt.matchProposal.reasons.length > 0 && (
+                  <p className="mt-1.5 text-xs text-[var(--text-muted)]">
+                    Why: {receipt.matchProposal.reasons.join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-3">
               <select className={`${inputCls} max-w-md`} value={txId} onChange={(e) => setTxId(e.target.value)}>
                 <option value="">Choose the bank transaction this receipt belongs to…</option>
@@ -667,6 +783,7 @@ function ReceiptCard({
               )}
               <span className="text-xs text-[var(--text-muted)]">Receipt total: {money(receipt.total)}</span>
             </div>
+            </>
           )}
           {receipt.status !== 'attached' && (
             <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-dashed border-[var(--border)] pt-3">

@@ -76,6 +76,14 @@ model Company {
   // suggestion never nags twice. A DIFFERENT detected industry still
   // surfaces. Null = nothing dismissed.
   industrySuggestionDismissedKey String?
+  // Magic Inbox (Dec 2026): the token inside this company's email-in
+  // receipt address (receipts+<token>@<inbound domain>). Unlike the
+  // phone-link token it is stored in plain form because the address
+  // must stay displayable in Settings for as long as clients use it —
+  // the capability it grants is upload-only into a human-reviewed
+  // inbox (nothing posts from it), and it can be rotated at any time,
+  // which retires the old address. Null = no address minted yet.
+  receiptInboxToken String? @unique
   businessNumber     String? // Canada: BN (9 digits)
   gstNumber          String? // GST/HST registration number
   province           CanadianProvince? // AB, BC, MB, NB, NL, NS, NT, NU, ON, PE, QC, SK, YT
@@ -150,6 +158,7 @@ model Company {
   bankConnections   BankConnection[]
   receipts          Receipt[]
   receiptUploadLinks ReceiptUploadLink[]
+  receiptMatchRejections ReceiptMatchRejection[]
   loanStatements    LoanStatement[]
 }
 
@@ -523,6 +532,7 @@ model Transaction {
   receipts            Receipt[]
   aiSuggestions       AiSuggestion[]
   reconRejectedPairings ReconRejectedPairing[]
+  receiptMatchRejections ReceiptMatchRejection[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -622,6 +632,8 @@ model Receipt {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  matchRejections ReceiptMatchRejection[]
+
   @@index([companyId, status])
   @@index([transactionId])
 }
@@ -646,6 +658,30 @@ model ReceiptUploadLink {
   updatedAt DateTime @updatedAt
 
   @@index([companyId])
+}
+
+// A receipt→transaction pairing the reviewer dismissed in the match
+// proposals ("not this match") — recorded so the pair is never
+// proposed again. Mirrors ReconRejectedPairing, keyed from the
+// receipt side because here the receipt is the row under review.
+model ReceiptMatchRejection {
+  id        String  @id @default(cuid())
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  receiptId String
+  receipt   Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  reason String?
+
+  decidedBy String?
+  createdAt DateTime @default(now())
+
+  @@unique([receiptId, transactionId])
+  @@index([companyId, receiptId])
 }
 
 // ─── TRANSFER MATCHING ──────────────────────────────────────

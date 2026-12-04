@@ -35,6 +35,15 @@ function isPublicPath(pathname: string) {
     // link-MINTING endpoint (/api/receipts/phone-link) stays protected.
     pathname.startsWith('/receipt-capture') ||
     pathname.startsWith('/api/receipts/phone-upload') ||
+    // Magic Inbox: the inbound-email endpoint authenticates with the
+    // per-company address token (plus an optional shared secret) — the
+    // sending email provider has no dashboard session. Without this
+    // exemption withAuth would 307 the provider's POSTs to the sign-in
+    // page and emailed receipts would silently never land — the same
+    // failure the Stripe webhook had Nov 28 – Dec 1, 2026. The
+    // address-minting endpoint (/api/receipts/inbox-address) stays
+    // protected.
+    pathname === '/api/receipts/inbound' ||
     // The landing-page lead form is public by design: the endpoint does its
     // own validation + honeypot spam check and only sends an email — there is
     // deliberately no session on a marketing form.

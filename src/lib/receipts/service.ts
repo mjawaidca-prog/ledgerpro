@@ -17,6 +17,22 @@ import { extractReceiptText, type ExtractedText } from './extract';
 import { runReceiptExtraction } from './extraction-pipeline';
 import { parseReceiptText } from './parse';
 import { suggestForReceipt, buildReceiptSplit, type ReceiptSuggestion } from './suggest';
+import { matchStatesForReceipts } from './match-server';
+
+/**
+ * Attach each receipt's match-proposal state (confirmed / proposed /
+ * none) for the inbox UI. Best-effort by contract, like the AI
+ * extraction: a matching failure (or the rejection table not being
+ * migrated yet) must never fail the receipt list itself.
+ */
+async function withMatchStates(companyId: string, rows: any[], serialized: any[]) {
+  try {
+    const states = await matchStatesForReceipts(companyId, rows);
+    return serialized.map((s) => ({ ...s, matchProposal: states.get(s.id) ?? { state: 'none' } }));
+  } catch {
+    return serialized.map((s) => ({ ...s, matchProposal: { state: 'none' } }));
+  }
+}
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
@@ -64,7 +80,8 @@ export function serializeReceipt(r: any) {
 
 export async function createReceiptFromUpload(args: {
   companyId: string;
-  userId: string;
+  /** Null for system intake (Magic Inbox email) — no user sent it. */
+  userId: string | null;
   fileName: string;
   mimeType: string;
   buffer: Buffer;
@@ -173,7 +190,7 @@ export async function listReceipts(companyId: string, status?: string | null) {
     take: 200,
     include: { suggestedCategory: { select: { code: true } } },
   });
-  return rows.map(serializeReceipt);
+  return withMatchStates(companyId, rows, rows.map(serializeReceipt));
 }
 
 export async function getReceipt(companyId: string, id: string) {
@@ -181,7 +198,9 @@ export async function getReceipt(companyId: string, id: string) {
     where: { id, companyId },
     include: { suggestedCategory: { select: { code: true } } },
   });
-  return receipt ? serializeReceipt(receipt) : null;
+  if (!receipt) return null;
+  const [enriched] = await withMatchStates(companyId, [receipt], [serializeReceipt(receipt)]);
+  return enriched;
 }
 
 export async function getReceiptImage(companyId: string, id: string) {

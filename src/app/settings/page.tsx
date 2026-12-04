@@ -9,7 +9,7 @@ import { Alert } from '@/components/ui/Alert';
 import { BUSINESS_TYPES, PROVINCE_OPTIONS } from '@/lib/taxes';
 import { derivedFiscalYearEnd, validateFiscalYearEnd } from '@/lib/fiscal-year';
 import { activeCompanyFromCompaniesResponse } from '@/lib/active-company';
-import { ArrowLeft, Building2, CreditCard, Users, Save, Loader2, Calendar, Download, Upload, DatabaseBackup, Trash2, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Building2, CreditCard, Users, Save, Loader2, Calendar, Download, Upload, DatabaseBackup, Trash2, AlertTriangle, Mail, Copy, RefreshCw } from 'lucide-react';
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -34,14 +34,21 @@ export default function SettingsPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteMessage, setDeleteMessage] = useState<string | null>(null);
+  // Magic Inbox: the active company's email-in receipt address.
+  const [inboxAddress, setInboxAddress] = useState('');
+  const [inboxBusy, setInboxBusy] = useState(false);
+  const [inboxCopied, setInboxCopied] = useState(false);
+  const [inboxMessage, setInboxMessage] = useState<string | null>(null);
 
   useEffect(() => {
     async function load() {
       try {
-        const [compRes, subRes] = await Promise.all([
+        const [compRes, subRes, inboxRes] = await Promise.all([
           fetch('/api/companies').then(r => r.json()),
           fetch('/api/subscriptions').then(r => r.json()),
+          fetch('/api/receipts/inbox-address').then(r => r.json()).catch(() => null),
         ]);
+        if (inboxRes?.data?.address) setInboxAddress(inboxRes.data.address);
         // Phase 0 (P0-1): the ACTIVE company — not data[0] (the oldest
         // membership). Saving this form PUTs to the active company, so the
         // values displayed here must come from that same company.
@@ -87,6 +94,20 @@ export default function SettingsPage() {
       setMessage('Settings saved.');
     } catch (err: any) { setMessage(err?.message && err.message !== 'Failed' ? err.message : 'Failed to save.'); }
     finally { setSaving(false); }
+  }
+
+  async function handleRotateInbox() {
+    if (!confirm('Create a new inbox address? The current address stops working immediately — update anyone who sends receipts to it. Receipts already in the inbox are not affected.')) return;
+    setInboxBusy(true); setInboxMessage(null);
+    try {
+      const res = await fetch('/api/receipts/inbox-address', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed');
+      setInboxAddress(json.data.address);
+      setInboxCopied(false);
+      setInboxMessage('New inbox address created. The old one no longer works.');
+    } catch { setInboxMessage('Failed to create a new address.'); }
+    finally { setInboxBusy(false); }
   }
 
   async function handleExport() {
@@ -208,6 +229,41 @@ export default function SettingsPage() {
                 {fyEndProblem && <p className="text-xs text-[var(--danger)]">{fyEndProblem}</p>}
                 <Button type="submit" disabled={saving}>{saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save Changes</Button>
               </form>
+            </CardBody>
+          </Card>
+
+          {/* Receipt Inbox (Magic Inbox) */}
+          <Card>
+            <CardHeader><div className="flex items-center gap-2"><Mail size={16} className="text-[var(--text-muted)]" /><h2 className="text-sm font-semibold">Receipt Inbox</h2></div></CardHeader>
+            <CardBody>
+              <p className="text-sm text-[var(--text-muted)] mb-4">
+                Email or forward receipts and supplier bills to this company&apos;s address and they land in the
+                Receipts inbox, read automatically like an upload — nothing posts until you review them there.
+                Anyone who knows the address can send to it, so share it only with people who send you receipts.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  readOnly
+                  value={inboxAddress}
+                  placeholder="Loading…"
+                  onFocus={(e) => e.target.select()}
+                  className="input min-w-64 flex-1"
+                />
+                <Button
+                  variant="secondary"
+                  onClick={async () => {
+                    try { await navigator.clipboard.writeText(inboxAddress); setInboxCopied(true); }
+                    catch { setInboxCopied(false); }
+                  }}
+                  disabled={!inboxAddress}
+                >
+                  <Copy size={14} /> {inboxCopied ? 'Copied' : 'Copy'}
+                </Button>
+                <Button variant="ghost" onClick={handleRotateInbox} disabled={inboxBusy || !inboxAddress}>
+                  {inboxBusy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} New address
+                </Button>
+              </div>
+              {inboxMessage && <p className="text-xs text-[var(--text-muted)] mt-3">{inboxMessage}</p>}
             </CardBody>
           </Card>
 
