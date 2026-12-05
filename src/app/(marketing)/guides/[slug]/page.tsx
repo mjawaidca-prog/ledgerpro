@@ -62,7 +62,7 @@ export default function GuideDetailPage({ params }: Props) {
   const organization = {
     '@type': 'Organization',
     name: 'Nexvar Lab Inc.',
-    url: 'https://www.nexvarlab.online',
+    url: 'https://nexvarlab.com',
   };
   const schema = [
     {

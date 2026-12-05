@@ -7,6 +7,13 @@ export const metadata = {
   description:
     'Multi company bookkeeping software for Canadian accounting and bookkeeping firms. Post one intercompany event in LedgerPro and see the journals in both companies. Request a 15-minute workflow review.',
   alternates: { canonical: 'https://ledgerpro.nexvarlab.com/intercompany-accounting' },
+  openGraph: {
+    title: 'Intercompany Accounting Software Canada — See the Journals in Both Companies | LedgerPro',
+    description:
+      'Multi company bookkeeping software for Canadian accounting and bookkeeping firms. Post one intercompany event in LedgerPro and see the journals in both companies. Request a 15-minute workflow review.',
+    url: 'https://ledgerpro.nexvarlab.com/intercompany-accounting',
+    type: 'website',
+  },
 };
 
 function CtaButton({ children }: { children: React.ReactNode }) {

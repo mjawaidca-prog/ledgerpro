@@ -1,5 +1,5 @@
 export const LEDGERPRO_URL = 'https://ledgerpro.nexvarlab.com';
-export const NEXVAR_URL = 'https://www.nexvarlab.online';
+export const NEXVAR_URL = 'https://nexvarlab.com';
 
 export type SeoFeature = {
   slug: string;

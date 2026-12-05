@@ -22,7 +22,7 @@ export const metadata: Metadata = {
   },
   description: 'Double-entry accounting for Canadian small businesses with invoicing, expenses, bank reconciliation, GST/HST/PST, and tax-ready reports.',
   applicationName: 'LedgerPro',
-  authors: [{ name: 'Nexvar Lab Inc.', url: 'https://www.nexvarlab.online' }],
+  authors: [{ name: 'Nexvar Lab Inc.', url: 'https://nexvarlab.com' }],
   creator: 'Nexvar Lab Inc.',
   publisher: 'Nexvar Lab Inc.',
   keywords: [

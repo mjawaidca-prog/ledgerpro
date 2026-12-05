@@ -10,7 +10,7 @@ import { cn } from '@/lib/cn';
 import { money } from '@/lib/money';
 import { format } from 'date-fns';
 import {
-  ArrowLeft, Plus, Trash2, Save, Send, Search, X, Loader2, MoreHorizontal, Printer, Mail,
+  ArrowLeft, Plus, Trash2, Save, Send, Search, X, Loader2, MoreHorizontal, Printer, Mail, Download,
 } from 'lucide-react';
 
 interface CustomerOption {
@@ -241,6 +241,9 @@ export default function EditInvoicePage() {
             <Button variant="secondary" onClick={() => window.open(`/pay/${id}`, '_blank')}>
               <Printer size={14} /> Print / PDF
             </Button>
+            <Button variant="secondary" onClick={() => window.open(`/api/invoices/${id}/pdf`, '_blank')}>
+              <Download size={14} /> Download PDF
+            </Button>
             <Button variant="secondary" onClick={async () => {
               const email = prompt('Send invoice to email:', selectedCustomer?.email || '');
               if (!email) return;
@@ -265,6 +268,7 @@ export default function EditInvoicePage() {
         )}
         {hasReviewedTax && status !== 'void' && <>
           <Button variant="secondary" onClick={() => window.open(`/pay/${id}`, '_blank')}><Printer size={14} /> Print / PDF</Button>
+          <Button variant="secondary" onClick={() => window.open(`/api/invoices/${id}/pdf`, '_blank')}><Download size={14} /> Download PDF</Button>
           <Button variant="destructive" size="sm" onClick={handleVoid}>Void</Button>
         </>}
       </div>

@@ -29,7 +29,7 @@ export function MarketingFooter() {
           <ul className="space-y-2 list-none p-0 m-0">
             <li><Link href="/about" className="text-[var(--text-muted)] hover:text-[var(--text-strong)] no-underline">About</Link></li>
             <li><Link href="/faq" className="text-[var(--text-muted)] hover:text-[var(--text-strong)] no-underline">FAQ</Link></li>
-            <li><a href="https://www.nexvarlab.online" className="text-[var(--text-muted)] hover:text-[var(--text-strong)] no-underline">Nexvar Lab Inc.</a></li>
+            <li><a href="https://nexvarlab.com" className="text-[var(--text-muted)] hover:text-[var(--text-strong)] no-underline">Nexvar Lab Inc.</a></li>
             <li><a href="mailto:hello@nexvarlab.com" className="text-[var(--text-muted)] hover:text-[var(--text-strong)] no-underline">Contact</a></li>
           </ul>
         </div>
