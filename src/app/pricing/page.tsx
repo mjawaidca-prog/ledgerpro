@@ -15,7 +15,7 @@ const plans = [
     name: 'Free Trial',
     price: '$0',
     period: '30 days',
-    annualPrice: '', oneTime: '',
+    annualPrice: '',
     features: ['1 user', '1 company', '100 transactions', 'CSV export', 'Basic reports'],
     cta: 'Start Free Trial',
     href: '/register',
@@ -25,7 +25,7 @@ const plans = [
     name: 'Basic',
     price: '$29',
     period: '/mo',
-    annualPrice: '$290/yr', oneTime: '$299 one-time',
+    annualPrice: '$290/yr',
     features: ['2 users', '1 company', '1,000 transactions', 'CSV and PDF export', 'Full reports', 'Email support'],
     cta: 'Start Free Trial',
     href: '/register',
@@ -35,7 +35,7 @@ const plans = [
     name: 'Pro',
     price: '$79',
     period: '/mo',
-    annualPrice: '$790/yr', oneTime: '$799 one-time',
+    annualPrice: '$790/yr',
     features: ['10 users', '5 companies', '10,000 transactions', 'Bank imports', 'Custom reports', 'Budget vs actual', 'API access', 'Payroll sync with Nexvar Pay'],
     cta: 'Start Free Trial',
     href: '/register',
@@ -45,7 +45,7 @@ const plans = [
     name: 'Enterprise',
     price: '$199',
     period: '/mo',
-    annualPrice: '$1,990/yr', oneTime: '$1,999 one-time',
+    annualPrice: '$1,990/yr',
     features: ['50 users', '25 companies', 'Unlimited transactions', 'White label', 'API access', 'Payroll sync with Nexvar Pay', 'Dedicated support'],
     cta: 'Contact Sales',
     href: 'mailto:hello@nexvarlab.com',
@@ -64,10 +64,9 @@ export default function PricingPage() {
             Simple plans for Canadian small businesses
           </h1>
           <p className="mt-4 text-lg text-[var(--text)]">
-            All self-serve plans include a free trial. Upgrade when your books, team, or client list grows. New: prefer to pay once? One-time Basic $299 or One-time Pro $799 covers the lifetime of that plan tier or 5 years from purchase, whichever comes first - limited to our first 250 founding customers.
+            All self-serve plans include a free trial. Upgrade when your books, team, or client list grows.
           </p>
         </div>
-        <div className="mx-auto mb-8 max-w-2xl rounded-lg border border-[var(--primary)] bg-[var(--card)] px-4 py-3 text-center text-sm font-semibold text-[var(--primary)]">Limited-time offer: one-time lifetime pricing below is available for a limited period and may be withdrawn at any time.</div>
 
         <div className="grid gap-5 lg:grid-cols-4">
           {plans.map((plan) => (
@@ -87,7 +86,6 @@ export default function PricingPage() {
                 <span className="text-4xl font-black text-[var(--text-strong)]">{plan.price}</span>
                 <span className="ml-1 text-sm text-[var(--text-muted)]">{plan.period}</span>
                 <p className="mt-1 text-xs text-[var(--text-muted)]">{plan.annualPrice}</p>
-              <p className="mt-1 text-xs font-semibold text-[var(--primary)]">{plan.oneTime}</p>
               </div>
               <ul className="mb-7 grid gap-3 text-sm text-[var(--text)]">
                 {plan.features.map((feature) => (
@@ -119,7 +117,7 @@ export default function PricingPage() {
             </div>
           ))}
         </div>
-        <p className="mx-auto mt-8 max-w-3xl text-center text-xs text-[var(--text-muted)]">One-time (lifetime) purchases include access to the current product tier for the lifetime of that tier or 5 years from purchase, whichever comes first, and are limited to our first 250 founding customers. This one-time offer is available for a limited period only and may be withdrawn at any time. Annual pricing reflects two months free versus paying monthly.</p>
+        <p className="mx-auto mt-8 max-w-3xl text-center text-xs text-[var(--text-muted)]">Annual pricing reflects two months free versus paying monthly.</p>
 
         <div className="mx-auto mt-16 max-w-5xl rounded-xl border border-[var(--border)] bg-[var(--card)] p-7 shadow-[var(--shadow-sm)] md:p-9">
           <div className="max-w-2xl">

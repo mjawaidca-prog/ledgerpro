@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
+import {
+  portalConfigurationParams,
+  STRIPE_PORTAL_CONFIGURATION_ENV,
+} from '@/lib/billing';
 export const dynamic = 'force-dynamic';
 
 function getStripe(): Stripe | null {
@@ -39,9 +43,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Product-specific portal configuration (plan-switching ON for
+    // LedgerPro; Nexvar Pay uses its own with switching OFF). Unset
+    // env = account-default configuration, as before.
     const portalSession = await stripe.billingPortal.sessions.create({
       customer: subscription.stripeCustomerId,
       return_url: returnUrl,
+      ...portalConfigurationParams(
+        process.env[STRIPE_PORTAL_CONFIGURATION_ENV],
+      ),
     });
 
     return NextResponse.json({ data: { url: portalSession.url } });

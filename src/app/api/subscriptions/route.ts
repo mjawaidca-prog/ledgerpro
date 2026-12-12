@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { requirePlatformAdmin } from '@/lib/platform/auth';
+import { decidePlanSwitch, isPaidPlan } from '@/lib/billing';
 import { isOwnerPlan } from '@/lib/plans';
 export const dynamic = 'force-dynamic';
 
@@ -25,40 +26,39 @@ export async function GET(req: NextRequest) {
 }
 
 // PUT /api/subscriptions — switch plan
+//
+// SECURITY (Dec 12, 2026): this endpoint previously applied ANY
+// non-Owner plan directly, so a company owner/admin could upgrade
+// themselves to Pro/Enterprise for free with one API call. Now the
+// decision lives in lib/billing.decidePlanSwitch:
+//   - paid target, no live Stripe sub  -> 403 checkout_required
+//   - paid/free target, live Stripe sub -> 409 portal_required
+//     (change/cancel on the existing subscription; no double-billing,
+//     no paying for a plan already left)
+//   - free target, no live Stripe sub   -> direct downgrade/cancel
+//   - platform admin                    -> explicit comp grant
+//     (the Owner $0 plan and partner/client comps keep working)
+// The paid plan itself is applied by the Stripe webhook after payment.
 export async function PUT(req: NextRequest) {
   try {
     const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true, roles: ['owner', 'admin'] });
     if (error) return error;
 
-    const body = await req.json();
-    const { planId } = body;
+    const body = await req.json().catch(() => null);
+    const planId = body?.planId;
 
-    if (!planId) {
+    if (!planId || typeof planId !== 'string') {
       return NextResponse.json({ error: 'planId is required' }, { status: 400 });
     }
 
-    // Verify plan exists
     const plan = await db.plan.findUnique({ where: { id: planId } });
     if (!plan) {
       return NextResponse.json({ error: 'Plan not found' }, { status: 404 });
     }
 
-    // The Owner plan is platform-only: a company owner/admin must never be
-    // able to switch their own company onto it. Only a platform admin may
-    // assign it (e.g. to the operator's own companies).
-    if (isOwnerPlan(plan)) {
-      const { error: adminError } = await requirePlatformAdmin();
-      if (adminError) {
-        return NextResponse.json(
-          { error: 'The Owner plan can only be assigned by a platform administrator.' },
-          { status: 403 }
-        );
-      }
-    }
-
-    // Get current subscription
     const current = await db.subscription.findFirst({
       where: { companyId, status: { in: ['trialing', 'active', 'past_due', 'canceled'] } },
+      include: { plan: true },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -66,18 +66,41 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ error: 'No active subscription found' }, { status: 404 });
     }
 
-    // Don't allow switching to same plan
-    if (current.planId === planId) {
+    // Only pay the platform-admin lookup when it could change the
+    // outcome: a paid/Owner target (comp grant) — ordinary free
+    // downgrades and same-plan no-ops never need it.
+    let isPlatformAdmin = false;
+    if (current.planId !== planId && (isPaidPlan(plan) || isOwnerPlan(plan))) {
+      const { ctx } = await requirePlatformAdmin();
+      isPlatformAdmin = !!ctx;
+    }
+
+    const decision = decidePlanSwitch({
+      currentPlan: current.plan,
+      targetPlan: plan,
+      currentStatus: current.status,
+      stripeSubscriptionId: current.stripeSubscriptionId,
+      isPlatformAdmin,
+    });
+
+    if (decision.action === 'noop') {
       return NextResponse.json({
         data: { ...current, plan },
-        message: 'Already on this plan.',
+        message: decision.message,
+        code: decision.code,
       });
     }
 
-    // Update subscription plan
+    if (!decision.update) {
+      return NextResponse.json(
+        { error: decision.message, code: decision.code },
+        { status: decision.httpStatus },
+      );
+    }
+
     const updated = await db.subscription.update({
       where: { id: current.id },
-      data: { planId },
+      data: decision.update,
       include: { plan: true },
     });
 
@@ -85,11 +108,15 @@ export async function PUT(req: NextRequest) {
       previousPlan: current.planId,
       newPlan: planId,
       planName: plan.name,
+      action: decision.action,
+      compGrant: decision.action === 'comp_grant',
     });
 
     return NextResponse.json({
       data: updated,
-      message: `Switched to ${plan.name}.`,
+      message: decision.message,
+      code: decision.code,
+      ...(decision.stripeWarning ? { warning: decision.stripeWarning } : {}),
     });
   } catch (error) {
     console.error('PUT /api/subscriptions error:', error);

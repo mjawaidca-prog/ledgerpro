@@ -36,6 +36,7 @@ interface SubscriptionData {
   id: string;
   planId: string;
   status: string;
+  stripeSubscriptionId?: string | null;
   trialEndsAt: string | null;
   currentPeriodStart: string;
   currentPeriodEnd: string;
@@ -51,6 +52,7 @@ function BillingContent() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState<string | null>(null);
+  const [interval, setBillingInterval] = useState<'month' | 'year'>('month');
   const [managing, setManaging] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'danger'; text: string } | null>(null);
 
@@ -85,7 +87,21 @@ function BillingContent() {
     setSwitching(planId);
     setMessage(null);
 
-    // Free plan — switch directly without Stripe
+    // A live Stripe subscription is changed/canceled in the billing
+    // portal (proration handled by Stripe). A fresh Checkout would
+    // double-bill, and a direct switch here would leave Stripe
+    // charging for a plan no longer held — the API enforces the same
+    // rule server-side (409 portal_required).
+    const hasLiveStripeSub =
+      !!subscription?.stripeSubscriptionId &&
+      (subscription.status === 'active' || subscription.status === 'past_due');
+    if (hasLiveStripeSub) {
+      setSwitching(null);
+      await handleManageBilling();
+      return;
+    }
+
+    // Free plan — direct downgrade/cancel (no Stripe sub behind it)
     if (planId === 'plan_free') {
       try {
         const res = await fetch('/api/subscriptions', {
@@ -105,12 +121,13 @@ function BillingContent() {
       return;
     }
 
-    // Paid plans — use Stripe Checkout
+    // Paid plans — Stripe Checkout at the selected interval. The plan
+    // is applied by the webhook once payment succeeds.
     try {
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ planId }),
+        body: JSON.stringify({ planId, interval }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to start checkout');
@@ -225,7 +242,24 @@ function BillingContent() {
         )}
 
         {/* Plan comparison */}
-        <h3 className="text-lg font-bold text-[var(--text-strong)] mb-4">Available Plans</h3>
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-lg font-bold text-[var(--text-strong)]">Available Plans</h3>
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] p-1">
+            <button
+              onClick={() => setBillingInterval('month')}
+              className={cn('px-3 py-1 text-sm rounded-md', interval === 'month' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-muted)]')}
+            >
+              Monthly
+            </button>
+            <button
+              onClick={() => setBillingInterval('year')}
+              className={cn('px-3 py-1 text-sm rounded-md', interval === 'year' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-muted)]')}
+            >
+              Annual (2 months free)
+            </button>
+          </div>
+        </div>
+        <p className="text-xs text-[var(--text-muted)] mb-4">Prices in CAD, before tax. Applicable GST/HST/PST/QST is calculated at checkout when tax collection is enabled.</p>
         <div className="grid grid-cols-4 gap-4">
           {plans.map((plan) => {
             const isCurrent = plan.id === currentPlan?.id;
@@ -240,8 +274,8 @@ function BillingContent() {
                 <CardHeader>
                   <h4 className="font-bold text-[var(--text-strong)]">{plan.name}</h4>
                   <div className="mt-2">
-                    <span className="text-2xl font-bold text-[var(--text-strong)]">${plan.monthlyPrice}</span>
-                    <span className="text-sm text-[var(--text-muted)]">/mo</span>
+                    <span className="text-2xl font-bold text-[var(--text-strong)]">${interval === 'year' ? plan.annualPrice : plan.monthlyPrice}</span>
+                    <span className="text-sm text-[var(--text-muted)]">{interval === 'year' ? '/yr' : '/mo'}</span>
                   </div>
                 </CardHeader>
                 <CardBody className="space-y-3">
