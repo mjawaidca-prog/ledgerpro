@@ -22,7 +22,7 @@ import { POST } from '@/app/api/receipts/inbound/route';
 
 const mockDb = db as any;
 const mockCreate = createReceiptFromUpload as jest.Mock;
-const TOKEN = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'; // 32 hex chars, as minted
+const TOKEN = 'test-token-not-a-secret-0000'; // obvious dummy; matches TOKEN_RE (20-64 chars)
 const OLD_ENV = { ...process.env };
 const realFetch = global.fetch;
 
