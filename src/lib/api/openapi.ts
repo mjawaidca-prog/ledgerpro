@@ -314,7 +314,7 @@ export function openapiDocument(): object {
           type: 'http',
           scheme: 'bearer',
           description:
-            'API key created in Settings → Developer / API Access. Format: lp_live_ + 32 hex chars. Permission scopes: read (all GET endpoints and reports), write_draft (contacts, draft invoices/bills), write_posting (posting, payments, journals, void/reverse). Production access requires an active or trialing Pro/Enterprise subscription (otherwise 403 api_plan_required).',
+            'API key created in Settings → Developer / API Access. Format: lp_live_ + 32 hex chars. Permission scopes: read (all GET endpoints and reports), write_draft (contacts, draft invoices/bills), write_posting (posting, payments, journals, void/reverse). Production access requires an active or trialing Pro/Enterprise subscription (otherwise 403 api_plan_required); Books + Payroll Combo companies hold payroll-sync-only access (accounts read + journal post/void, otherwise 403 payroll_sync_only).',
         },
       },
       schemas: {
@@ -331,6 +331,7 @@ export function openapiDocument(): object {
             insufficient_permissions: { type: 'string', description: '403 — the key lacks the required scope.' },
             api_access_disabled: { type: 'string', description: '403 — the company-level switch is off.' },
             api_plan_required: { type: 'string', description: '403 — no active/trialing Pro or Enterprise subscription.' },
+            payroll_sync_only: { type: 'string', description: '403 — Combo plan: the key may only read accounts and post/void payroll journal entries.' },
             api_unavailable: { type: 'string', description: '503 — the platform-level switch is on.' },
             rate_limited: { type: 'string', description: '429 — over a limit window; honor retryAfterSeconds.' },
             validation_error: { type: 'string', description: '400 — field-level problems; see fields.' },

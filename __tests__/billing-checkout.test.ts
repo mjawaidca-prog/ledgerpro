@@ -100,8 +100,11 @@ describe('tax configuration', () => {
     const p = paramsFor(resolveStripeTaxConfig({}));
     expect(p.line_items).toEqual([{ price: 'price_pro_annual', quantity: 1 }]);
     expect(p.automatic_tax).toBeUndefined();
-    expect(p.metadata).toMatchObject({ planId: 'plan_pro', billingInterval: 'year', companyId: 'co_1' });
-    expect(p.subscription_data?.metadata).toMatchObject({ planId: 'plan_pro', billingInterval: 'year' });
+    // app discriminator on BOTH session and subscription: LedgerPro
+    // and Nexvar Pay share one Stripe account, so each side stamps
+    // its own checkouts (combo = "nexvar-combo", ours = "ledgerpro").
+    expect(p.metadata).toMatchObject({ app: 'ledgerpro', planId: 'plan_pro', billingInterval: 'year', companyId: 'co_1' });
+    expect(p.subscription_data?.metadata).toMatchObject({ app: 'ledgerpro', planId: 'plan_pro', billingInterval: 'year' });
   });
 
   test('automatic: Stripe Tax on, address collected and saved to the customer', () => {
@@ -159,6 +162,8 @@ describe('POST /api/stripe/checkout — route (mock Stripe)', () => {
     expect((await res.json()).data.url).toBe('https://checkout.stripe.com/mock');
     const params = mockSessionsCreate.mock.calls[0][0];
     expect(params.line_items).toEqual([{ price: 'price_pro_annual', quantity: 1 }]);
+    expect(params.metadata.app).toBe('ledgerpro');
+    expect(params.subscription_data.metadata.app).toBe('ledgerpro');
     expect(params.metadata.billingInterval).toBe('year');
     expect(params.automatic_tax).toBeUndefined(); // tax still off by default
   });

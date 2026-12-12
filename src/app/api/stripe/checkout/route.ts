@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
-import { isOwnerPlan } from '@/lib/plans';
+import { COMBO_PLAN_ID, isComboPlan, isOwnerPlan } from '@/lib/plans';
 import {
   buildCheckoutSessionParams,
   isPaidPlan,
@@ -55,11 +55,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // The Combo bundle is checked out in Nexvar Pay (one subscription
+    // for both apps); LedgerPro never sells plan_combo standalone.
+    if (planId === COMBO_PLAN_ID) {
+      return NextResponse.json(
+        {
+          error: 'The Books + Payroll Combo is purchased through Nexvar Pay, where one subscription covers both apps.',
+          code: 'combo_checkout_via_nexvar_pay',
+        },
+        { status: 400 },
+      );
+    }
+
     const plan = await db.plan.findUnique({ where: { id: planId } });
     if (!plan) {
       return NextResponse.json({ error: 'Plan not found' }, { status: 404 });
     }
 
+    if (isComboPlan(plan)) {
+      return NextResponse.json(
+        {
+          error: 'The Books + Payroll Combo is purchased through Nexvar Pay, where one subscription covers both apps.',
+          code: 'combo_checkout_via_nexvar_pay',
+        },
+        { status: 400 },
+      );
+    }
     // The Owner plan is a platform-admin comp grant, never a purchase.
     if (isOwnerPlan(plan)) {
       return NextResponse.json(

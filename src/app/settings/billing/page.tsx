@@ -153,7 +153,10 @@ function BillingContent() {
         body: JSON.stringify({}),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to open billing portal');
+      // Prefer the human-readable message when the API sends one
+      // (e.g. combo customers are directed to Nexvar Pay); `error`
+      // may be a machine code.
+      if (!res.ok) throw new Error(json.message || json.error || 'Failed to open billing portal');
       if (json.data?.url) {
         window.location.href = json.data.url;
       }
@@ -175,6 +178,10 @@ function BillingContent() {
   }
 
   const currentPlan = subscription?.plan;
+  // Combo is sold/managed in Nexvar Pay: it never appears as a
+  // standalone plan card here, but renders above as the current plan.
+  const isComboCurrent = currentPlan?.id === 'plan_combo' || currentPlan?.name === 'Combo';
+  const visiblePlans = plans.filter((plan) => plan.id !== 'plan_combo' && plan.name !== 'Combo');
   const isTrialing = subscription?.status === 'trialing';
   const isActive = subscription?.status === 'active';
   const trialEnd = subscription?.trialEndsAt ? format(new Date(subscription.trialEndsAt), 'MMM d, yyyy') : null;
@@ -216,6 +223,7 @@ function BillingContent() {
                   </div>
                   <p className="text-sm text-[var(--text-muted)]">
                     ${currentPlan.monthlyPrice}/month or ${currentPlan.annualPrice}/year
+                    {isComboCurrent && ' · Books + Payroll Combo, includes 2 employees (+$2/employee/month after that), CAD before tax. Billed and managed in Nexvar Pay — one subscription covers both apps.'}
                   </p>
                   {isTrialing && trialEnd && (
                     <p className="text-xs text-[var(--text-muted)] mt-1">
@@ -229,7 +237,13 @@ function BillingContent() {
                     <span className="flex items-center gap-1"><Building2 size={13} /> {currentPlan.maxBankAccounts} accounts</span>
                     <span className="flex items-center gap-1"><FileText size={13} /> {currentPlan.maxTransactions.toLocaleString()} txs</span>
                   </div>
-                  {(subscription?.status === 'active' || subscription?.status === 'past_due') && (
+                  {isComboCurrent ? (
+                    <a href="https://nexvarpay.nexvarlab.com" target="_blank" rel="noreferrer">
+                      <Button variant="secondary" size="sm">
+                        <ExternalLink size={14} /> Manage in Nexvar Pay
+                      </Button>
+                    </a>
+                  ) : (subscription?.status === 'active' || subscription?.status === 'past_due') && (
                     <Button variant="secondary" size="sm" onClick={handleManageBilling} disabled={managing}>
                       {managing ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
                       Manage Billing
@@ -261,7 +275,7 @@ function BillingContent() {
         </div>
         <p className="text-xs text-[var(--text-muted)] mb-4">Prices in CAD, before tax. Applicable GST/HST/PST/QST is calculated at checkout when tax collection is enabled.</p>
         <div className="grid grid-cols-4 gap-4">
-          {plans.map((plan) => {
+          {visiblePlans.map((plan) => {
             const isCurrent = plan.id === currentPlan?.id;
             return (
               <Card
@@ -325,6 +339,8 @@ function BillingContent() {
                   </ul>
                   {isCurrent ? (
                     <Button variant="secondary" disabled className="w-full">Current Plan</Button>
+                  ) : isComboCurrent ? (
+                    <Button variant="secondary" disabled className="w-full">Managed in Nexvar Pay</Button>
                   ) : (
                     <Button
                       variant={plan.monthlyPrice > (currentPlan?.monthlyPrice || 0) ? 'primary' : 'secondary'}

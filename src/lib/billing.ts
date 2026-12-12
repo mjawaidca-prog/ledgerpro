@@ -33,7 +33,7 @@
  *    without a DB edit.
  */
 import type Stripe from 'stripe';
-import { isOwnerPlan } from './plans';
+import { isComboPlan, isOwnerPlan } from './plans';
 
 export type BillingInterval = 'month' | 'year';
 
@@ -184,6 +184,19 @@ export function decidePlanSwitch(input: {
     };
   }
 
+  // Combo is bought in Nexvar Pay and assigned by provisioning; a
+  // self-serve switch onto it here would grant the bundle unpaid.
+  // (Platform-admin comp above remains the deliberate exception.)
+  if (isComboPlan(targetPlan)) {
+    return {
+      action: 'forbidden',
+      httpStatus: 403,
+      code: 'combo_checkout_via_nexvar_pay',
+      message:
+        'The Books + Payroll Combo is purchased through Nexvar Pay, where one subscription covers both apps. It cannot be switched to directly in LedgerPro.',
+    };
+  }
+
   if (isPaidPlan(targetPlan)) {
     // Upgrade, downgrade-to-cheaper-paid, or trial→paid: all require
     // payment. With a live Stripe subscription the change must happen
@@ -277,6 +290,18 @@ export function resolveStripeTaxConfig(
 
 // ─── Checkout session construction ───────────────────────────────────
 
+/**
+ * Discriminator stamped on LedgerPro's OWN checkout sessions and
+ * subscriptions. LedgerPro and Nexvar Pay share one Stripe account,
+ * so both apps' webhook endpoints receive every event; combo
+ * checkouts carry app="nexvar-combo" (see src/lib/combo.ts) and
+ * LedgerPro's own carry app="ledgerpro", letting each side tell its
+ * events from the other's. LedgerPro's webhook only treats
+ * "nexvar-combo" as foreign (isComboMetadata), so stamping our own
+ * checkouts does not change own-checkout handling.
+ */
+export const LEDGERPRO_APP_METADATA = 'ledgerpro';
+
 export function buildCheckoutSessionParams(input: {
   companyId: string;
   userId: string;
@@ -303,15 +328,23 @@ export function buildCheckoutSessionParams(input: {
     line_items: [lineItem],
     client_reference_id: input.companyId,
     metadata: {
+      app: LEDGERPRO_APP_METADATA,
       companyId: input.companyId,
       planId: plan.id,
       billingInterval: interval,
       userId: input.userId,
     },
     // Stamp the subscription itself so customer.subscription.updated
-    // (portal plan changes) can be matched back to company + plan.
+    // (portal plan changes) can be matched back to company + plan,
+    // and so the shared-account webhooks can tell this subscription
+    // apart from a Nexvar Pay / combo one (app discriminator).
     subscription_data: {
-      metadata: { companyId: input.companyId, planId: plan.id, billingInterval: interval },
+      metadata: {
+        app: LEDGERPRO_APP_METADATA,
+        companyId: input.companyId,
+        planId: plan.id,
+        billingInterval: interval,
+      },
     },
     success_url: input.successUrl,
     cancel_url: input.cancelUrl,

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { db } from '@/lib/db';
 import { isPaidPlan, knownStripePriceIds, planForStripePriceId } from '@/lib/billing';
-import { isOwnerPlan } from '@/lib/plans';
+import { COMBO_PLAN_ID, isComboPlan, isOwnerPlan } from '@/lib/plans';
+import { isComboMetadata, subscriptionNoLongerCombo } from '@/lib/combo';
 export const dynamic = 'force-dynamic';
 
 function getStripe(): Stripe | null {
@@ -50,6 +51,17 @@ export async function POST(req: NextRequest) {
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object as any;
+
+        // Combo checkouts are billed by Nexvar Pay on the shared
+        // Stripe account, so this endpoint sees them too. Provisioning
+        // (POST /api/combo/provision, called by Pay) owns applying
+        // plan_combo — ignore here, never reject or misapply (the
+        // session's companyId is a Nexvar Pay company, not ours).
+        if (isComboMetadata(session.metadata)) {
+          console.log('[stripe] Combo checkout completed; provisioning owns it:', session.id);
+          break;
+        }
+
         const subscriptionId = session.subscription as string;
         const companyId = session.metadata?.companyId || session.client_reference_id;
 
@@ -76,7 +88,10 @@ export async function POST(req: NextRequest) {
           plans.find((p) => p.id === claimedPlanId) ??
           planForStripePriceId(plans, paidPriceId);
 
-        if (!plan || isOwnerPlan(plan) || !isPaidPlan(plan)) {
+        // plan_combo is never granted by a LedgerPro checkout either:
+        // it has no LedgerPro Stripe price, so the strict price check
+        // below could not vouch for it. Only provisioning assigns it.
+        if (!plan || isOwnerPlan(plan) || isComboPlan(plan) || !isPaidPlan(plan)) {
           console.error('[stripe] Checkout for unknown/non-paid plan, not granting:', claimedPlanId, paidPriceId);
           break;
         }
@@ -125,7 +140,49 @@ export async function POST(req: NextRequest) {
         // subscription's current price when it is a known price.
         const plans = await db.plan.findMany();
         const plan = planForStripePriceId(plans, sub.items?.data?.[0]?.price?.id);
-        const syncPlan = plan && isPaidPlan(plan) && !isOwnerPlan(plan) ? { planId: plan.id } : {};
+        const syncPlan =
+          plan && isPaidPlan(plan) && !isOwnerPlan(plan) && !isComboPlan(plan)
+            ? { planId: plan.id }
+            : {};
+
+        // Combo subscriptions are matched by the stripeSubscriptionId
+        // provisioning stored. While the subscription is still the
+        // combo, only status/period sync (its prices are Pay catalog
+        // prices, unknown here). If it was switched on the Pay side to
+        // a standalone plan — metadata restamped, combo price lookup
+        // keys gone, or a LedgerPro plan price now on it — the bundle
+        // is over: drop to the free plan, same as a deletion.
+        const stored = await db.subscription.findFirst({
+          where: { stripeSubscriptionId: sub.id },
+          select: { id: true, planId: true },
+        });
+        if (stored?.planId === COMBO_PLAN_ID) {
+          const switchedAway =
+            subscriptionNoLongerCombo(sub) ||
+            (plan !== null && isPaidPlan(plan) && !isComboPlan(plan));
+          if (switchedAway) {
+            const freePlan = await db.plan.findFirst({ where: { name: 'Free Trial' } });
+            await db.subscription.updateMany({
+              where: { stripeSubscriptionId: sub.id },
+              data: {
+                status: 'canceled',
+                canceledAt: new Date(),
+                ...(freePlan ? { planId: freePlan.id } : {}),
+              },
+            });
+            console.log('[stripe] Combo subscription switched away; dropped to free:', sub.id);
+            break;
+          }
+          await db.subscription.updateMany({
+            where: { stripeSubscriptionId: sub.id },
+            data: {
+              status,
+              ...periodDates(sub),
+              canceledAt: sub.cancel_at ? new Date(sub.cancel_at * 1000) : status === 'canceled' ? new Date() : null,
+            },
+          });
+          break;
+        }
 
         await db.subscription.updateMany({
           where: { stripeSubscriptionId: sub.id },
@@ -144,7 +201,9 @@ export async function POST(req: NextRequest) {
       case 'customer.subscription.deleted': {
         const sub: any = event.data.object;
         // Paid period is over: drop to the free plan's caps instead of
-        // leaving a canceled company on Pro/Enterprise limits forever.
+        // leaving a canceled company on Pro/Enterprise (or Combo)
+        // limits forever. Combo cancels land here too — matched by
+        // the stored stripeSubscriptionId, one cancel stops both apps.
         // Comp/Owner companies have no Stripe subscription and are
         // never touched by this.
         const freePlan = await db.plan.findFirst({ where: { name: 'Free Trial' } });

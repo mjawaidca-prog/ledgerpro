@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { generateApiKeyToken } from '@/lib/api-keys';
-import { hasApiPlanAccess } from '@/lib/api/auth';
+import { getPlanApiEntitlement } from '@/lib/api/auth';
 export const dynamic = 'force-dynamic';
 
 // The whitelist lives server-side: a client cannot invent a permission.
@@ -65,19 +65,32 @@ export async function POST(req: NextRequest) {
     }
 
     const unknown = permissions.filter((p: unknown) => !AVAILABLE_PERMISSIONS.includes(p as string));
-    if (unknown.length || !permissions.length) {
+    if (unknown.length) {
       return NextResponse.json(
         { error: `Invalid permissions. Available scopes: ${AVAILABLE_PERMISSIONS.join(', ')}.` },
         { status: 400 }
       );
     }
 
-    if (!(await hasApiPlanAccess(session.companyId!))) {
+    const entitlement = await getPlanApiEntitlement(session.companyId!);
+    if (!entitlement.apiAccess && !entitlement.payrollSync) {
       return NextResponse.json(
         { error: 'API access requires a Pro or Enterprise plan.' },
         { status: 403 }
       );
     }
+    // Combo (payrollSync without full API access): key creation is
+    // allowed, but the scope is forced to write_posting — a combo key
+    // can never be minted with read/write_draft grants, and the v1
+    // pipeline additionally scopes it to the payroll-sync routes.
+    const payrollSyncOnly = !entitlement.apiAccess && entitlement.payrollSync;
+    if (!payrollSyncOnly && !permissions.length) {
+      return NextResponse.json(
+        { error: `Invalid permissions. Available scopes: ${AVAILABLE_PERMISSIONS.join(', ')}.` },
+        { status: 400 }
+      );
+    }
+    const grantedPermissions = payrollSyncOnly ? ['write_posting'] : permissions;
 
     let expiresAt: Date | null = null;
     if (body?.expiresAt) {
@@ -96,7 +109,7 @@ export async function POST(req: NextRequest) {
         name,
         keyPrefix: prefix,
         keyHash: hash,
-        permissions: permissions as ('read' | 'write_draft' | 'write_posting')[],
+        permissions: grantedPermissions as ('read' | 'write_draft' | 'write_posting')[],
         expiresAt,
         createdById: session.userId ?? null,
       },
@@ -105,7 +118,8 @@ export async function POST(req: NextRequest) {
 
     await auditLog(session.companyId!, session.userId, 'api_key.create', 'api_key', key.id, undefined, {
       keyName: name,
-      permissions,
+      permissions: grantedPermissions,
+      ...(payrollSyncOnly ? { payrollSyncOnly: true } : {}),
     });
 
     // The secret appears in this response and nowhere else — not in the

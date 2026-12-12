@@ -11,30 +11,63 @@ import {
   RATE_WINDOW_MINUTE_MS,
   type ApiRateScope,
 } from '@/lib/api-keys';
+import { isPayrollSyncAllowedRequest } from '@/lib/combo';
 
 export type ApiAuthContext = {
   apiKeyId: string;
   apiKeyName: string;
   companyId: string;
   permissions: ApiKeyPermission[];
+  /** True when access rides the Combo payroll-sync entitlement only. */
+  payrollSyncOnly: boolean;
 };
 
 export type ApiAuthResult =
   | { context: ApiAuthContext; error: null }
   | { context: null; error: NextResponse };
 
+export interface PlanApiEntitlement {
+  /** Full public-API access (Pro/Enterprise, Plan.apiAccess). */
+  apiAccess: boolean;
+  /** Combo payroll-sync-only access (Plan.payrollSync). */
+  payrollSync: boolean;
+}
+
 /**
- * Plan entitlement check shared by the auth pipeline and the key-management
- * routes: the company must hold an active or trialing subscription on a
- * plan with apiAccess (Pro or Enterprise per the launch policy).
+ * The company's plan API entitlement from its active/trialing
+ * subscription. Full access and payroll-sync-only are separate flags:
+ * plan_combo carries payrollSync without apiAccess, so combo keys can
+ * post payroll journals but never reach the rest of the v1 API.
  */
-export async function hasApiPlanAccess(companyId: string): Promise<boolean> {
+export async function getPlanApiEntitlement(companyId: string): Promise<PlanApiEntitlement> {
   const subscription = await db.subscription.findFirst({
     where: { companyId, status: { in: ['trialing', 'active'] } },
     orderBy: { createdAt: 'desc' },
-    select: { plan: { select: { apiAccess: true } } },
+    select: { plan: { select: { apiAccess: true, payrollSync: true } } },
   });
-  return subscription?.plan.apiAccess === true;
+  return {
+    apiAccess: subscription?.plan.apiAccess === true,
+    payrollSync: subscription?.plan.payrollSync === true,
+  };
+}
+
+/**
+ * Full-API plan check (unchanged semantics): active or trialing
+ * subscription on a plan with apiAccess (Pro or Enterprise).
+ */
+export async function hasApiPlanAccess(companyId: string): Promise<boolean> {
+  return (await getPlanApiEntitlement(companyId)).apiAccess;
+}
+
+/**
+ * Key-management / payroll-status entitlement: full API plans, plus
+ * Combo companies (payrollSync) so they can mint the forced
+ * write_posting sync key, flip the company switch, and see payroll
+ * connection status. Route-level v1 access stays scoped separately.
+ */
+export async function hasPayrollSyncPlanAccess(companyId: string): Promise<boolean> {
+  const entitlement = await getPlanApiEntitlement(companyId);
+  return entitlement.apiAccess || entitlement.payrollSync;
 }
 
 // v1 error envelope: every failure carries a stable machine-readable code.
@@ -86,14 +119,15 @@ export async function authenticateApiRequest(
       company: {
         select: {
           apiAccessEnabled: true,
-          // Plan entitlement: production API access is a Pro/Enterprise
-          // feature (Plan.apiAccess). An active or trialing subscription on
-          // an entitled plan unlocks the gate; anything else is rejected.
+          // Plan entitlement: full production API access is a
+          // Pro/Enterprise feature (Plan.apiAccess); the Combo plan
+          // carries Plan.payrollSync instead — a narrower entitlement
+          // scoped to the three payroll-sync routes below.
           subscriptions: {
             where: { status: { in: ['trialing', 'active'] } },
             orderBy: { createdAt: 'desc' },
             take: 1,
-            select: { plan: { select: { apiAccess: true } } },
+            select: { plan: { select: { apiAccess: true, payrollSync: true } } },
           },
         },
       },
@@ -125,15 +159,33 @@ export async function authenticateApiRequest(
       error: errorResponse(403, 'api_access_disabled', 'API access is disabled for this company.'),
     };
   }
-  // Plan entitlement gate — API access is included in Pro and Enterprise.
-  if (!apiKey.company.subscriptions[0]?.plan.apiAccess) {
+  // Plan entitlement gate — full API access is included in Pro and
+  // Enterprise; Combo (payrollSync) unlocks only the payroll-sync
+  // routes, checked per-request against method + path.
+  const plan = apiKey.company.subscriptions[0]?.plan;
+  const payrollSyncOnly = !plan?.apiAccess && plan?.payrollSync === true;
+  if (!plan?.apiAccess && !payrollSyncOnly) {
     return {
       context: null,
       error: errorResponse(403, 'api_plan_required', 'API access requires a Pro or Enterprise plan.'),
     };
   }
+  if (payrollSyncOnly && !isPayrollSyncAllowedRequest(req.method, req.nextUrl.pathname)) {
+    return {
+      context: null,
+      error: errorResponse(
+        403,
+        'payroll_sync_only',
+        'This plan includes payroll sync only. The API key may read accounts and post or void payroll journal entries; full API access requires a Pro or Enterprise plan.',
+      ),
+    };
+  }
 
-  if (opts.permission && !apiKey.permissions.includes(opts.permission)) {
+  // Payroll-sync keys are minted write_posting-only, yet the sync must
+  // also read the chart of accounts — the route allowlist above is the
+  // scope for payrollSyncOnly, so the per-key permission check (which
+  // would demand a separate "read" grant) does not apply to it.
+  if (!payrollSyncOnly && opts.permission && !apiKey.permissions.includes(opts.permission)) {
     return {
       context: null,
       error: errorResponse(
@@ -163,6 +215,7 @@ export async function authenticateApiRequest(
       apiKeyName: apiKey.name,
       companyId: apiKey.companyId,
       permissions: apiKey.permissions,
+      payrollSyncOnly,
     },
     error: null,
   };

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
-import { hasApiPlanAccess } from '@/lib/api/auth';
+import { getPlanApiEntitlement } from '@/lib/api/auth';
 import { payrollConnectionState } from '@/lib/payroll-status';
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +19,11 @@ export async function GET(req: NextRequest) {
       select: { apiAccessEnabled: true },
     });
     const apiAccessEnabled = company?.apiAccessEnabled ?? false;
-    const planApiAccess = await hasApiPlanAccess(companyId);
+    // Combo companies hold payrollSync instead of full API access;
+    // either entitlement means the sync can post. planApiAccess keeps
+    // its name/shape for the Payroll page; payrollSync is additive.
+    const entitlement = await getPlanApiEntitlement(companyId);
+    const planApiAccess = entitlement.apiAccess || entitlement.payrollSync;
 
     const keys: Array<{
       id: string; name: string; keyPrefix: string; permissions: string[];
@@ -57,6 +61,7 @@ export async function GET(req: NextRequest) {
         state,
         apiAccessEnabled,
         planApiAccess,
+        payrollSync: entitlement.payrollSync,
         writeKeyCount: writeKeys.length,
         latestWriteKey: writeKeys[0]
           ? {

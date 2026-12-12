@@ -3,7 +3,7 @@ import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { requirePlatformAdmin } from '@/lib/platform/auth';
 import { decidePlanSwitch, isPaidPlan } from '@/lib/billing';
-import { isOwnerPlan } from '@/lib/plans';
+import { isComboPlan, isOwnerPlan } from '@/lib/plans';
 export const dynamic = 'force-dynamic';
 
 // GET /api/subscriptions — get current subscription for the company
@@ -70,7 +70,7 @@ export async function PUT(req: NextRequest) {
     // outcome: a paid/Owner target (comp grant) — ordinary free
     // downgrades and same-plan no-ops never need it.
     let isPlatformAdmin = false;
-    if (current.planId !== planId && (isPaidPlan(plan) || isOwnerPlan(plan))) {
+    if (current.planId !== planId && (isPaidPlan(plan) || isOwnerPlan(plan) || isComboPlan(plan))) {
       const { ctx } = await requirePlatformAdmin();
       isPlatformAdmin = !!ctx;
     }

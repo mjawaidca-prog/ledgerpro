@@ -54,6 +54,9 @@ const plans = [
 ];
 
 export default function PricingPage() {
+  // Books + Payroll Combo: flag-gated OFF until combo checkout is
+  // verified end to end (NEXT_PUBLIC_COMBO_ENABLED=true to show).
+  const comboEnabled = process.env.NEXT_PUBLIC_COMBO_ENABLED === 'true';
   return (
     <main className="min-h-screen bg-[var(--app-bg)]">
       <LandingNavbar />
@@ -130,6 +133,34 @@ export default function PricingPage() {
             </p>
           </div>
 
+          {comboEnabled && (
+            <div className="mt-6 rounded-xl border border-[var(--primary)] bg-[var(--card)] p-6 shadow-[var(--shadow-sm)]">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="max-w-xl">
+                  <span className="text-xs font-bold uppercase text-[var(--primary)]">Books + Payroll Combo</span>
+                  <h3 className="mt-2 text-xl font-extrabold text-[var(--text-strong)]">
+                    LedgerPro books + Nexvar Pay Growth payroll, one subscription
+                  </h3>
+                  <ul className="mt-3 grid gap-2 text-sm text-[var(--text)]">
+                    <li className="flex items-start gap-2"><Check size={16} className="mt-0.5 shrink-0 text-[var(--primary)]" /><span>Basic-level books for 1 company, 2 users, full reports</span></li>
+                    <li className="flex items-start gap-2"><Check size={16} className="mt-0.5 shrink-0 text-[var(--primary)]" /><span>Bank import &amp; bank feeds + automatic payroll sync included</span></li>
+                    <li className="flex items-start gap-2"><Check size={16} className="mt-0.5 shrink-0 text-[var(--primary)]" /><span>Includes 2 employees, +$2/employee/month after that</span></li>
+                    <li className="flex items-start gap-2"><Check size={16} className="mt-0.5 shrink-0 text-[var(--primary)]" /><span>One signup, one invoice — cancel once and both stop</span></li>
+                  </ul>
+                </div>
+                <div className="text-left sm:text-right">
+                  <p><span className="text-4xl font-black text-[var(--text-strong)]">$45</span><span className="ml-1 text-sm text-[var(--text-muted)]">/month</span></p>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">or $450/year · CAD, before tax</p>
+                  <p className="mt-1 text-xs font-semibold text-[var(--primary)]">Separately $52/month — save $7</p>
+                  <a href="https://nexvarpay.nexvarlab.com/signup?plan=combo" className="mt-4 inline-flex items-center justify-center rounded-lg bg-[var(--primary)] px-4 py-3 text-sm font-semibold text-white no-underline hover:bg-[var(--primary-hover)]">
+                    Start the Combo free trial
+                  </a>
+                  <p className="mt-2 text-xs text-[var(--text-muted)]">14-day free trial, no credit card required.</p>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="mt-6 overflow-x-auto">
             <table className="w-full min-w-[560px] border-collapse text-sm">
               <thead>
@@ -152,6 +183,13 @@ export default function PricingPage() {
             Nexvar Pay: Solo $7/mo + $2 per employee; Growth $19/mo + $2 per employee; Accountant $49/mo + $1.50 per employee for firms running many companies.
             Combined column pairs LedgerPro Pro ($79/mo) with Nexvar Pay Growth. Prices in CAD, before tax.
           </p>
+          {comboEnabled && (
+            <p className="mt-2 text-xs text-[var(--text-muted)]">
+              Prefer one bill? The Books + Payroll Combo pairs LedgerPro books (with bank feeds and payroll sync) with
+              Nexvar Pay Growth for $45/month including 2 employees, +$2/employee/month after that, CAD before tax —
+              instead of buying Basic and Growth separately for $52/month at 2 employees.
+            </p>
+          )}
           <div className="mt-5 flex flex-wrap gap-3">
             <a href="https://nexvarpay.nexvarlab.com" target="_blank" rel="noreferrer" className="inline-flex items-center justify-center rounded-lg bg-[var(--primary)] px-4 py-3 text-sm font-semibold text-white no-underline hover:bg-[var(--primary-hover)]">
               Start Nexvar Pay free trial

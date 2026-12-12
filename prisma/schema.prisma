@@ -232,6 +232,11 @@ model Plan {
   // API-E launch policy; sandbox access is granted separately to approved
   // developers on any plan.
   apiAccess       Boolean @default(false)
+  // LedgerPro + Nexvar Pay Combo (Dec 2026): payroll-sync-only API
+  // entitlement. NOT full API access — a payrollSync plan's keys may only
+  // reach the three payroll-sync v1 routes (see src/lib/combo.ts). The
+  // plan_combo row carries payrollSync=true, apiAccess=false.
+  payrollSync     Boolean @default(false)
 
   features Json?
 
