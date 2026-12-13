@@ -186,8 +186,13 @@ export async function exportTbGifiTrialBalance(asOf: string): Promise<{ unmapped
   };
 }
 
-export function exportGL(data: any): void {  const headers = ['Date', 'Description', 'Source', 'Debit', 'Credit', 'Balance'];
-  const rows = data.rows.map((r: any) => [
+export function exportGL(data: any): void {
+  // Account code + name on every row: the CSV must identify whose ledger
+  // it is once it leaves the app (previously only the filename hinted).
+  const headers = ['Account Code', 'Account', 'Date', 'Description', 'Source', 'Debit', 'Credit', 'Balance'];
+  const rows = (data.rows || []).map((r: any) => [
+    data.account?.code || r.glAccountCode || '',
+    data.account?.name || '',
     new Date(r.date).toLocaleDateString(),
     r.description,
     r.sourceType + (r.sourceId ? ' ' + r.sourceId : ''),

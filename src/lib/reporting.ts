@@ -369,3 +369,26 @@ export function parseLocalDate(dateStr: string): Date {
   }
   return new Date(dateStr);
 }
+
+/**
+ * General Ledger heading. When a single account is open (drilldown from
+ * Trial Balance / Balance Sheet / P&L / chart of accounts), the account
+ * code + name belong IN the heading — "General Ledger — 1010 Business
+ * Checking" — not buried at the end of the muted subline, where it was
+ * effectively invisible on screen and dropped entirely in print (the
+ * print header renders statementName but not the subtitle). Falls back
+ * to the code/name URL params if the API account is missing; plain
+ * "General Ledger" for the all-accounts view.
+ */
+export function generalLedgerTitle(
+  account: { code?: string | null; name?: string | null } | null | undefined,
+  fallbackCode?: string | null,
+  fallbackName?: string | null,
+): string {
+  const code = (account?.code || fallbackCode || '').trim();
+  const name = (account?.name || fallbackName || '').trim();
+  if (code && name) return `General Ledger — ${code} ${name}`;
+  if (code) return `General Ledger — ${code}`;
+  if (name) return `General Ledger — ${name}`;
+  return 'General Ledger';
+}

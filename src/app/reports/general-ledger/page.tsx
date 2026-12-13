@@ -11,7 +11,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, FileText, 
 import { exportGL } from '@/lib/export';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod, parseLocalDate } from '@/lib/reporting';
+import { formatReportPeriod, parseLocalDate, generalLedgerTitle } from '@/lib/reporting';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { syncReportDateParams, sanitizeReportDate } from '@/lib/report-date';
 
@@ -156,9 +156,9 @@ function GLContent() {
           <div>
             <ReportHeader
               companyName={data.companyName}
-              statementName="General Ledger"
+              statementName={generalLedgerTitle(data.account, code, name)}
               periodLabel={formatReportPeriod('period-range', endDate, startDate)}
-              subtitle={data.account ? `${data.account.code} — ${data.account.name} (${data.account.type})` : 'All accounts'}
+              subtitle={data.account ? `${data.account.type.charAt(0).toUpperCase()}${data.account.type.slice(1)} account` : 'All accounts'}
             />
           </div>
         </div>
