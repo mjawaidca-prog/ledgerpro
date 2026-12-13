@@ -3,6 +3,7 @@
 import { format, endOfMonth, subMonths } from 'date-fns';
 import { ChevronDown, RefreshCw, AlertTriangle, Check } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import EliminationsTable from './eliminations-table';
 import {
   fmtNum,
@@ -235,10 +236,9 @@ export default function Builder({
                   </div>
                 )}
               </div>
-              <input
-                type="date"
+              <ReportDateInput
                 value={setup.asOf || today}
-                onChange={(e) => onSetup({ asOf: e.target.value })}
+                onCommit={(d) => onSetup({ asOf: d })}
                 className="w-[132px] flex-none border border-[var(--border)] rounded-[var(--r-lg)] bg-[var(--surface)] px-3 py-[9px] font-mono text-[12.5px] text-[var(--text-strong)] hover:border-[var(--border-strong)] transition-colors"
               />
             </div>

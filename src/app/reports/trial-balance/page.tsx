@@ -9,6 +9,8 @@ import { format, endOfMonth, subMonths } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { parseLocalDate, formatReportPeriod } from '@/lib/reporting';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
+import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 import { exportTrialBalance, exportCaseWareTrialBalance, exportTbGifiTrialBalance } from '@/lib/export';
 import { gifiExportChecklist, type GifiReadinessItem } from '@/lib/gifi-readiness';
 import { activeCompanyFromCompaniesResponse } from '@/lib/active-company';
@@ -89,7 +91,13 @@ export default function TrialBalancePage() {
   const [checkingGifi, setCheckingGifi] = useState(false);
   const periodDd = useDropdown(); const compareDd = useDropdown(); const exportDd = useDropdown();
 
-  useEffect(() => { if (fy.loaded && fy.fiscalYearEnd) { setAsOf(fy.fiscalYearEnd); setPreset('fy_end'); } }, [fy.loaded, fy.fiscalYearEnd]);
+  useEffect(() => {
+    const urlAsOf = readReportDateParam('asOf');
+    if (urlAsOf) { setAsOf(urlAsOf); setCustomDate(urlAsOf); setPreset('custom'); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { syncReportDateParams({ asOf }); }, [asOf]);
+  useEffect(() => { if (fy.loaded && fy.fiscalYearEnd && !readReportDateParam('asOf')) { setAsOf(fy.fiscalYearEnd); setPreset('fy_end'); } }, [fy.loaded, fy.fiscalYearEnd]);
 
   function applyPreset(key: PresetKey) {
     setPreset(key); periodDd.setOpen(false);
@@ -200,7 +208,7 @@ export default function TrialBalancePage() {
         </div>
         {preset === 'custom' && (
           <div className="flex items-center gap-2">
-            <input type="date" value={customDate} onChange={e => setCustomDate(e.target.value)} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
+            <ReportDateInput value={customDate} onCommit={setCustomDate} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
             <button onClick={() => { setAsOf(customDate); }} className="text-xs bg-[var(--primary)] text-white px-3 py-1.5 rounded-full font-medium">Apply</button>
           </div>
         )}

@@ -10,6 +10,8 @@ import { ArrowLeft, Loader2, Printer, Download, ChevronDown } from 'lucide-react
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { exportPandL } from '@/lib/export';
 import { parseLocalDate } from '@/lib/reporting';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
+import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 
 // ── Types ──
 
@@ -124,6 +126,15 @@ export default function ProfitLossPage() {
   const periodDd = useDropdown();
   const compareDd = useDropdown();
   const exportDd = useDropdown();
+
+  // Init from URL (?start=&end=) so shared links/reloads keep the range.
+  useEffect(() => {
+    const s = readReportDateParam('start');
+    const e = readReportDateParam('end');
+    if (s && e) { setStartDate(s); setEndDate(e); setCustomStart(s); setCustomEnd(e); setPreset('custom'); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { syncReportDateParams({ start: startDate, end: endDate }); }, [startDate, endDate]);
 
   // Init from fiscal year
   useEffect(() => {
@@ -280,15 +291,15 @@ export default function ProfitLossPage() {
         {/* Custom date inputs */}
         {preset === 'custom' && (
           <div className="flex items-center gap-2">
-            <input
-              type="date" value={customStart}
-              onChange={e => { setCustomStart(e.target.value); setStartDate(e.target.value); }}
+            <ReportDateInput
+              value={customStart}
+              onCommit={d => { setCustomStart(d); setStartDate(d); }}
               className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]"
             />
             <span className="text-xs text-[var(--text-faint)]">to</span>
-            <input
-              type="date" value={customEnd}
-              onChange={e => { setCustomEnd(e.target.value); setEndDate(e.target.value); }}
+            <ReportDateInput
+              value={customEnd}
+              onCommit={d => { setCustomEnd(d); setEndDate(d); }}
               className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]"
             />
             <button

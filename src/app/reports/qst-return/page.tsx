@@ -6,6 +6,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Alert } from '@/components/ui/Alert';
 import { money } from '@/lib/money';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { Loader2, Download, ChevronDown, ChevronRight, Landmark, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 const LINE_ORDER = ['101', '203', '204', '205', '206', '207', '208', '209', '210', '211', '212', '213'] as const;
@@ -99,8 +100,8 @@ export default function QstReturnPage() {
         <Card className="mb-4">
           <CardBody>
             <div className="flex flex-wrap items-end gap-3">
-              <div className="field"><label>Period start</label><input type="date" className="input" value={from} onChange={e => setFrom(e.target.value)} /></div>
-              <div className="field"><label>Period end</label><input type="date" className="input" value={to} onChange={e => setTo(e.target.value)} /></div>
+              <div className="field"><label>Period start</label><ReportDateInput className="input" value={from} onCommit={setFrom} /></div>
+              <div className="field"><label>Period end</label><ReportDateInput className="input" value={to} onCommit={setTo} /></div>
               <Button onClick={() => load(from, to)} disabled={loading}>{loading ? <Loader2 size={14} className="animate-spin" /> : null} Compute</Button>
               {data?.registration
                 ? <p className="text-xs text-[var(--text-muted)]">Registration {data.registration.registrationNumber} · {data.registration.filingFrequency} filer</p>

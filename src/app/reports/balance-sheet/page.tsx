@@ -9,6 +9,8 @@ import { format } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { parseLocalDate } from '@/lib/reporting';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
+import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 import { exportBalanceSheet } from '@/lib/export';
 
 // ── Types ──
@@ -91,7 +93,13 @@ export default function BalanceSheetPage() {
   const [error, setError] = useState<string | null>(null);
   const periodDd = useDropdown(); const compareDd = useDropdown(); const exportDd = useDropdown();
 
-  useEffect(() => { if (fy.loaded && fy.fiscalYearEnd) { setAsOf(fy.fiscalYearEnd); setPreset('fy_end'); } }, [fy.loaded, fy.fiscalYearEnd]);
+  useEffect(() => {
+    const urlAsOf = readReportDateParam('asOf');
+    if (urlAsOf) { setAsOf(urlAsOf); setPreset('custom'); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { syncReportDateParams({ asOf }); }, [asOf]);
+  useEffect(() => { if (fy.loaded && fy.fiscalYearEnd && !readReportDateParam('asOf')) { setAsOf(fy.fiscalYearEnd); setPreset('fy_end'); } }, [fy.loaded, fy.fiscalYearEnd]);
 
   const fetchData = useCallback(async () => {
     setLoading(true); setError(null);
@@ -134,12 +142,12 @@ export default function BalanceSheetPage() {
           {periodDd.open && (
             <div className="absolute top-full mt-1 left-0 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-[var(--shadow-md)] min-w-[180px] z-20 overflow-hidden">
               {[['today','Today'],['fy_end',fyLabel],['custom','Custom…']].map(([k,l]) => (
-                <button key={k} onClick={() => { periodDd.setOpen(false); setPreset(k); if (k==='today') setAsOf(today); }} className={cn('w-full text-left px-4 py-2.5 text-sm hover:bg-[var(--surface-3)] flex items-center gap-2', preset===k ? 'text-[var(--primary)] font-semibold' : 'text-[var(--text)]')}>{preset===k && '✓'} {l}</button>
+                <button key={k} onClick={() => { periodDd.setOpen(false); setPreset(k); if (k==='today') setAsOf(today); if (k==='fy_end' && fy.fiscalYearEnd) setAsOf(fy.fiscalYearEnd); }} className={cn('w-full text-left px-4 py-2.5 text-sm hover:bg-[var(--surface-3)] flex items-center gap-2', preset===k ? 'text-[var(--primary)] font-semibold' : 'text-[var(--text)]')}>{preset===k && '✓'} {l}</button>
               ))}
             </div>
           )}
         </div>
-        {preset === 'custom' && <input type="date" value={asOf} onChange={e => setAsOf(e.target.value)} className="text-sm border border-[var(--border)] rounded-lg px-3 py-2 bg-[var(--surface)] text-[var(--text)] font-mono" />}
+        {preset === 'custom' && <ReportDateInput value={asOf} onCommit={setAsOf} className="text-sm border border-[var(--border)] rounded-lg px-3 py-2 bg-[var(--surface)] text-[var(--text)] font-mono" />}
         <div className="flex-1" />
         <div className="relative" ref={compareDd.ref}>
           <button onClick={() => compareDd.setOpen(!compareDd.open)} className="flex items-center gap-2 border border-[var(--border)] rounded-lg px-3 py-2 text-sm bg-[var(--surface)] hover:border-[var(--border-strong)]">

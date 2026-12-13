@@ -12,6 +12,8 @@ import { exportGL } from '@/lib/export';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
 import { formatReportPeriod, parseLocalDate } from '@/lib/reporting';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
+import { syncReportDateParams, sanitizeReportDate } from '@/lib/report-date';
 
 interface GLRow {
   id: string;
@@ -75,8 +77,8 @@ function GLContent() {
   const fyLabel = fy.defaultYear ? `FY ${fy.defaultYear}` : 'FY';
   const lastFYLabel = fy.defaultYear ? `FY ${parseInt(fy.defaultYear) - 1}` : 'Last FY';
 
-  const [startDate, setStartDate] = useState(urlStart || defaultFYStart);
-  const [endDate, setEndDate] = useState(urlEnd || defaultFYEnd);
+  const [startDate, setStartDate] = useState(sanitizeReportDate(urlStart, defaultFYStart));
+  const [endDate, setEndDate] = useState(sanitizeReportDate(urlEnd, defaultFYEnd));
   const [activePreset, setActivePreset] = useState(urlStart ? 'Custom' : fyLabel);
   useEffect(() => {
     if (fy.loaded && !urlStart && activePreset === fyLabel) {
@@ -122,6 +124,9 @@ function GLContent() {
   }, [code, startDate, endDate, page]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // Keep the chosen range in the URL so reloads/shared links keep it.
+  useEffect(() => { syncReportDateParams({ start: startDate, end: endDate }); }, [startDate, endDate]);
 
   function applyPreset(preset: typeof datePresets[0]) {
     const { start, end } = preset.get();
@@ -187,9 +192,9 @@ function GLContent() {
         ))}
         {activePreset === 'Custom' && (
           <div className="flex items-center gap-2">
-            <input type="date" value={startDate} onChange={(e) => { setStartDate(e.target.value); setActivePreset('Custom'); setPage(1); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
+            <ReportDateInput value={startDate} onCommit={(d) => { setStartDate(d); setActivePreset('Custom'); setPage(1); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
             <span className="text-xs text-[var(--text-faint)]">to</span>
-            <input type="date" value={endDate} onChange={(e) => { setEndDate(e.target.value); setActivePreset('Custom'); setPage(1); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
+            <ReportDateInput value={endDate} onCommit={(d) => { setEndDate(d); setActivePreset('Custom'); setPage(1); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
           </div>
         )}
       </div>
@@ -200,7 +205,7 @@ function GLContent() {
           <Card><CardBody className="p-3 text-center">
             <div className="text-xs text-[var(--text-muted)]">Opening Balance</div>
             <div className="text-lg font-mono font-bold text-[var(--text-strong)]">{money(data.balances.opening)}</div>
-            <div className="text-micro text-[var(--text-faint)] mt-0.5">Before {format(new Date(startDate), 'MMM d')}</div>
+            <div className="text-micro text-[var(--text-faint)] mt-0.5">Before {format(parseLocalDate(startDate), 'MMM d, yyyy')}</div>
           </CardBody></Card>
           <Card><CardBody className="p-3 text-center">
             <div className="text-xs text-[var(--text-muted)]">Period Debits</div>
@@ -213,7 +218,7 @@ function GLContent() {
           <Card><CardBody className="p-3 text-center">
             <div className="text-xs text-[var(--text-muted)]">Closing Balance</div>
             <div className={cn('text-lg font-mono font-bold', data.balances.closing >= 0 ? 'text-[var(--success)]' : 'text-[var(--danger)]')}>{money(data.balances.closing, true)}</div>
-            <div className="text-micro text-[var(--text-faint)] mt-0.5">As of {format(new Date(endDate), 'MMM d')}</div>
+            <div className="text-micro text-[var(--text-faint)] mt-0.5">As of {format(parseLocalDate(endDate), 'MMM d, yyyy')}</div>
           </CardBody></Card>
         </div>
       )}

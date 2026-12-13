@@ -6,6 +6,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Alert } from '@/components/ui/Alert';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { Loader2, Download, PackageCheck, AlertTriangle, CheckCircle2, Ban, HelpCircle } from 'lucide-react';
 
 type CheckStatus = 'pass' | 'warn' | 'block' | 'not_checked';
@@ -101,7 +102,7 @@ export default function YearEndPackagePage() {
         <Card className="mb-4">
           <CardBody>
             <div className="flex flex-wrap items-end gap-3">
-              <div className="field"><label>Fiscal year containing</label><input type="date" className="input" value={asOf} onChange={e => setAsOf(e.target.value)} /></div>
+              <div className="field"><label>Fiscal year containing</label><ReportDateInput className="input" value={asOf} onCommit={setAsOf} /></div>
               <Button onClick={() => load(asOf)} disabled={loading}>{loading ? <Loader2 size={14} className="animate-spin" /> : null} Run pre-flight</Button>
               {data && <p className="text-xs text-[var(--text-muted)]">{data.companyName} · {data.fiscalYear.label} · {data.fiscalYear.start} to {data.fiscalYear.end}</p>}
             </div>

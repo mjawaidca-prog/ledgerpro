@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Alert } from '@/components/ui/Alert';
 import { money } from '@/lib/money';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { Loader2, Download, ChevronDown, ChevronRight, Landmark, AlertTriangle, CheckCircle2, Scale, FileCheck } from 'lucide-react';
 
 const LINE_ORDER = ['101', '103', '104', '105', '106', '107', '108', '109', '110', '111', '112', '113', '114', '115'] as const;
@@ -174,8 +175,8 @@ export default function GstHstReturnPage() {
         <Card className="mb-4">
           <CardBody>
             <div className="flex flex-wrap items-end gap-3">
-              <div className="field"><label>Period start</label><input type="date" className="input" value={from} onChange={e => setFrom(e.target.value)} /></div>
-              <div className="field"><label>Period end</label><input type="date" className="input" value={to} onChange={e => setTo(e.target.value)} /></div>
+              <div className="field"><label>Period start</label><ReportDateInput className="input" value={from} onCommit={setFrom} /></div>
+              <div className="field"><label>Period end</label><ReportDateInput className="input" value={to} onCommit={setTo} /></div>
               <Button onClick={() => load(from, to)} disabled={loading}>{loading ? <Loader2 size={14} className="animate-spin" /> : null} Compute</Button>
               {data?.registration
                 ? <p className="text-xs text-[var(--text-muted)]">Registration {data.registration.registrationNumber} · {data.registration.filingFrequency} filer</p>

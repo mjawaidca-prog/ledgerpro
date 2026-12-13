@@ -342,6 +342,7 @@ export function formatReportPeriod(
 
   const fmt = (d: Date | string): string => {
     const date = parseLocal(d);
+    if (isNaN(date.getTime()) || date.getFullYear() < 1900 || date.getFullYear() > 2100) return '—';
     return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
   };
 

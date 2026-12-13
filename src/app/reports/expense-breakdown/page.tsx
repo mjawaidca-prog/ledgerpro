@@ -11,6 +11,8 @@ import { ArrowLeft, Loader2, Calendar, Printer } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
 import { formatReportPeriod, parseLocalDate } from '@/lib/reporting';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
+import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 
 interface CategoryData {
   code: string;
@@ -46,6 +48,16 @@ export default function ExpenseBreakdownPage() {
   const [startDate, setStartDate] = useState(fy.fiscalYearStart || `${now.getFullYear()}-01-01`);
   const [endDate, setEndDate] = useState(fy.fiscalYearEnd || today);
   const [activePreset, setActivePreset] = useState(fyLabel);
+
+  // Init from URL (?start=&end=) so shared links/reloads keep the range.
+  useEffect(() => {
+    const s = readReportDateParam('start');
+    const e = readReportDateParam('end');
+    if (s && e) { setStartDate(s); setEndDate(e); setActivePreset('Custom'); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => { syncReportDateParams({ start: startDate, end: endDate }); }, [startDate, endDate]);
 
   useEffect(() => {
     if (fy.loaded && activePreset === fyLabel) {
@@ -152,9 +164,9 @@ export default function ExpenseBreakdownPage() {
         ))}
         {activePreset === 'Custom' && (
           <div className="flex items-center gap-2">
-            <input type="date" value={startDate} onChange={(e) => { setStartDate(e.target.value); setActivePreset('Custom'); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
+            <ReportDateInput value={startDate} onCommit={(d) => { setStartDate(d); setActivePreset('Custom'); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
             <span className="text-xs text-[var(--text-faint)]">to</span>
-            <input type="date" value={endDate} onChange={(e) => { setEndDate(e.target.value); setActivePreset('Custom'); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
+            <ReportDateInput value={endDate} onCommit={(d) => { setEndDate(d); setActivePreset('Custom'); }} className="text-xs border border-[var(--border)] rounded px-2 py-1.5 bg-[var(--surface)]" />
           </div>
         )}
       </div>

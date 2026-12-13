@@ -8,6 +8,7 @@ import { cn } from '@/lib/cn';
 import { N, SIGNED } from '@/lib/fx-format';
 import { CURRENCIES } from '@/lib/currencies';
 import { downloadCSV } from '@/lib/export';
+import { ReportDateInput } from '@/components/reports/ReportDateInput';
 
 interface ReportData {
   homeCurrency: string;
@@ -78,9 +79,9 @@ export default function FxGainLossPage() {
 
       {/* Filters */}
       <div className="flex items-center gap-3 mb-5 flex-wrap print:hidden">
-        <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="border border-[var(--border)] rounded-[var(--r-lg)] bg-[var(--surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--text)] outline-none" />
+        <ReportDateInput value={from} onCommit={setFrom} className="border border-[var(--border)] rounded-[var(--r-lg)] bg-[var(--surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--text)] outline-none" />
         <span className="text-[var(--text-faint)]">→</span>
-        <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="border border-[var(--border)] rounded-[var(--r-lg)] bg-[var(--surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--text)] outline-none" />
+        <ReportDateInput value={to} onCommit={setTo} className="border border-[var(--border)] rounded-[var(--r-lg)] bg-[var(--surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--text)] outline-none" />
         <div className="flex-1" />
         <div className="flex items-center gap-1">
           {(['currency', 'month', 'contact'] as const).map((g) => (
