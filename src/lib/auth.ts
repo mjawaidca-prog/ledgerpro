@@ -34,6 +34,15 @@ export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(db) as any,
   session: {
     strategy: 'jwt',
+    // Was unset = NextAuth's 30-day default, so a session stayed signed
+    // in effectively indefinitely (found Dec 14, 2026: still signed in
+    // after overnight inactivity). Cap the token at 12 hours; the
+    // client-side idle guard (25-min warning / 30-min sign-out, see
+    // IdleTimeoutGuard) handles inactivity. updateAge refreshes the
+    // token on session access at most every 15 minutes, so an actively
+    // used session rolls forward but never lives 30 days untouched.
+    maxAge: 12 * 60 * 60,
+    updateAge: 15 * 60,
   },
   pages: {
     signIn: '/login',
