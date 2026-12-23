@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { parseLocalDate } from '@/lib/reporting';
+import { computeGeneralLedgerPeriod } from '@/lib/general-ledger';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -36,7 +37,7 @@ export async function GET(req: NextRequest) {
     const allLines = await db.journalLine.findMany({
       where: allLinesWhere,
       include: { journalEntry: { select: { entryDate: true } } },
-      orderBy: { journalEntry: { entryDate: 'asc' } },
+      orderBy: [{ journalEntry: { entryDate: 'asc' } }, { id: 'asc' }],
     });
 
     // Compute opening balance (all entries before startDate)
@@ -74,7 +75,7 @@ export async function GET(req: NextRequest) {
             select: { id: true, entryDate: true, description: true, sourceType: true, sourceId: true },
           },
         },
-        orderBy: { journalEntry: { entryDate: 'desc' } },
+        orderBy: [{ journalEntry: { entryDate: 'desc' } }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -111,18 +112,23 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Build rows with running balance
-    let runningBalance = openingBalance;
+    // Totals / closing / running balances over the FULL period,
+    // chronological — pagination below only selects which rows display.
+    const periodMath = computeGeneralLedgerPeriod(
+      periodLines.map((l) => ({
+        id: l.id,
+        debit: Number(l.debit),
+        credit: Number(l.credit),
+        date: l.journalEntry.entryDate,
+      })),
+      openingBalance,
+      accountType,
+    );
+
     const rows = detailedLines.map((line) => {
       const entry = line.journalEntry;
       const contras = (contraByEntry[line.journalEntryId] || [])
         .filter((c) => c.code !== line.glAccountCode);
-
-      const netEffect = accountType === 'asset' || accountType === 'expense'
-        ? Number(line.debit) - Number(line.credit)
-        : Number(line.credit) - Number(line.debit);
-
-      runningBalance += netEffect;
 
       return {
         id: line.id,
@@ -134,7 +140,7 @@ export async function GET(req: NextRequest) {
         debit: Number(line.debit),
         credit: Number(line.credit),
         glAccountCode: line.glAccountCode,
-        balance: Math.round(runningBalance * 100) / 100,
+        balance: periodMath.balanceByLineId.get(line.id) ?? Math.round(openingBalance * 100) / 100,
         contraAccounts: contras
           .filter((c) => c.code !== line.glAccountCode)
           .slice(0, 3)
@@ -148,9 +154,9 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const totalDebits = Math.round(rows.reduce((s, r) => s + r.debit, 0) * 100) / 100;
-    const totalCredits = Math.round(rows.reduce((s, r) => s + r.credit, 0) * 100) / 100;
-    const closingBalance = rows.length > 0 ? rows[rows.length - 1].balance : openingBalance;
+    const totalDebits = periodMath.totalDebits;
+    const totalCredits = periodMath.totalCredits;
+    const closingBalance = periodMath.closingBalance;
     const total = periodLines.length;
 
     // When viewing ALL accounts (no code filter), group by GL account
