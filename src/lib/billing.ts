@@ -109,6 +109,21 @@ export function planForStripePriceId<T extends PlanLike>(
   return plans.find((p) => knownStripePriceIds(p, env).includes(priceId)) ?? null;
 }
 
+/**
+ * Which endpoint the Billing page must call for a plan switch.
+ * Free (downgrade) and Owner (platform-admin comp grant — the plan is
+ * only listed for platform admins) go through PUT /api/subscriptions,
+ * where decidePlanSwitch enforces who may do what. Everything else is
+ * a purchase and goes through Stripe Checkout, which rejects the
+ * Owner plan unconditionally (owner_plan_platform_only) — routing
+ * Owner there made the comp grant unreachable from the UI (Dec 26,
+ * 2026: Muhammad, platform admin + 2FA, could not assign Owner to
+ * Nexvar Lab Inc.).
+ */
+export function billingSwitchRoute(plan: { id: string; name?: string | null }): 'direct' | 'checkout' {
+  return plan.id === 'plan_free' || isOwnerPlan(plan) ? 'direct' : 'checkout';
+}
+
 // ─── Plan-switch decision ────────────────────────────────────────────
 
 export type PlanSwitchAction =

@@ -25,7 +25,7 @@ jest.mock('@/lib/platform/auth', () => ({
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
 import { requirePlatformAdmin } from '@/lib/platform/auth';
-import { decidePlanSwitch } from '@/lib/billing';
+import { billingSwitchRoute, decidePlanSwitch } from '@/lib/billing';
 import { PUT } from '@/app/api/subscriptions/route';
 
 const mockDb = db as any;
@@ -122,6 +122,19 @@ describe('decidePlanSwitch — pure rules', () => {
     });
     expect(d.action).toBe('comp_grant');
     expect(d.stripeWarning).toMatch(/keep billing/);
+  });
+
+  // Dec 26, 2026 regression: the Billing page sent every non-free
+  // plan to Stripe Checkout, which rejects Owner unconditionally —
+  // a platform admin with 2FA could see the Owner card but never
+  // assign it. Owner/free must route to PUT /api/subscriptions.
+  test('billing page routes Owner and free direct, paid plans to checkout', () => {
+    expect(billingSwitchRoute(OWNER)).toBe('direct');
+    expect(billingSwitchRoute({ id: 'plan_whatever', name: 'Owner' })).toBe('direct');
+    expect(billingSwitchRoute(FREE)).toBe('direct');
+    for (const paid of [BASIC, PRO, ENTERPRISE]) {
+      expect(billingSwitchRoute(paid)).toBe('checkout');
+    }
   });
 
   test('same plan is a no-op', () => {

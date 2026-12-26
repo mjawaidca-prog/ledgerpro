@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Alert } from '@/components/ui/Alert';
 import { cn } from '@/lib/cn';
+import { billingSwitchRoute } from '@/lib/billing';
 import { money } from '@/lib/money';
 import { format } from 'date-fns';
 import {
@@ -83,9 +84,38 @@ function BillingContent() {
     load();
   }, []);
 
-  async function handleSwitchPlan(planId: string) {
+  async function handleSwitchPlan(plan: Plan) {
+    const planId = plan.id;
     setSwitching(planId);
     setMessage(null);
+
+    // Free (direct downgrade) and Owner (platform-admin comp grant —
+    // only listed for platform admins) go through PUT
+    // /api/subscriptions; decidePlanSwitch enforces who may do what
+    // server-side. Routing Owner to Stripe Checkout instead made the
+    // comp grant unreachable: checkout rejects it unconditionally
+    // with owner_plan_platform_only.
+    if (billingSwitchRoute(plan) === 'direct') {
+      try {
+        const res = await fetch('/api/subscriptions', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ planId }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Failed to switch plan');
+        setSubscription(json.data);
+        setMessage({
+          type: 'success',
+          text: `Switched to ${json.data.plan.name}.${json.warning ? ` ${json.warning}` : ''}`,
+        });
+      } catch (err: any) {
+        setMessage({ type: 'danger', text: err.message });
+      } finally {
+        setSwitching(null);
+      }
+      return;
+    }
 
     // A live Stripe subscription is changed/canceled in the billing
     // portal (proration handled by Stripe). A fresh Checkout would
@@ -98,26 +128,6 @@ function BillingContent() {
     if (hasLiveStripeSub) {
       setSwitching(null);
       await handleManageBilling();
-      return;
-    }
-
-    // Free plan — direct downgrade/cancel (no Stripe sub behind it)
-    if (planId === 'plan_free') {
-      try {
-        const res = await fetch('/api/subscriptions', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ planId }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Failed to switch plan');
-        setSubscription(json.data);
-        setMessage({ type: 'success', text: `Switched to ${json.data.plan.name}.` });
-      } catch (err: any) {
-        setMessage({ type: 'danger', text: err.message });
-      } finally {
-        setSwitching(null);
-      }
       return;
     }
 
@@ -345,7 +355,7 @@ function BillingContent() {
                     <Button
                       variant={plan.monthlyPrice > (currentPlan?.monthlyPrice || 0) ? 'primary' : 'secondary'}
                       className="w-full"
-                      onClick={() => handleSwitchPlan(plan.id)}
+                      onClick={() => handleSwitchPlan(plan)}
                       disabled={switching === plan.id}
                     >
                       {switching === plan.id ? (
