@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
       include: {
         _count: { select: { transactions: true } },
         transactions: {
-          where: { status: 'toreview' },
+          where: { status: { in: ['toreview', 'transfer'] } },
           select: { id: true },
         },
       },

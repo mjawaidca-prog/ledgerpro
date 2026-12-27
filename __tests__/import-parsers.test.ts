@@ -1,5 +1,6 @@
 import * as fs from 'fs';
-import { parseCSV, parseOFX, parsePDF } from '@/lib/import-parser';
+import { parseCSV, parseOFX, rowsFromPdfItems } from '@/lib/import-parser';
+import { suggestColumnMap, inferAmountMode } from '@/lib/banking/suggest-map';
 
 describe('import parsers (PapaParse / ofx-js / pdf.js via unpdf)', () => {
   it('parses debit/credit CSV with quoted commas', () => {
@@ -32,11 +33,28 @@ describe('import parsers (PapaParse / ofx-js / pdf.js via unpdf)', () => {
     const sum = r.rows.reduce((a, row) => a + Number(row.raw.Amount || 0), 0);
     expect(Math.round(sum * 100) / 100).toBe(-23654.02);
   });
-  it('extracts rows from a real RBC PDF statement', async () => {
-    const p = '/home/hatch/workspace/goals/khuram-tauheed-client-onboarding/files/bank-2024/Chequing Statement-6915 2024-12-24.pdf';
-    if (!fs.existsSync(p)) return;
-    const r = await parsePDF(fs.readFileSync(p), 'rbc.pdf');
-    expect(r.fileType).toBe('pdf');
-    expect(r.rows.length).toBeGreaterThan(0);
-  }, 30000);
+  it('auto-maps signed and debit/credit headers', () => {
+    expect(suggestColumnMap(['Date','Description','Amount','Balance'])).toEqual(
+      { Date:'date', Description:'description', Amount:'amount_signed', Balance:'statement_balance' });
+    const dc = suggestColumnMap(['Date','Description','Debit','Credit','Balance']);
+    expect(dc.Debit).toBe('amount_debit'); expect(dc.Credit).toBe('amount_credit');
+    expect(inferAmountMode(dc)).toBe('debit_credit');
+  });
+  it('extracts RBC-style PDF rows by column geometry (25 Nov, debit/credit/balance)', () => {
+    const item = (x:number,y:number,str:string)=>({x,y,str});
+    const rows = rowsFromPdfItems([[
+      item(370,664,'November 22, 2024 to December 24, 2024'),
+      item(45,322,'Date'), item(90,322,'Description'),
+      item(316,322,'Cheques & Debits ($)'), item(418,322,'Deposits & Credits ($)'), item(555,322,'Balance ($)'),
+      item(45,293,'25 Nov'), item(90,293,'Misc Payment'), item(457,293,'4,934.74'),
+      item(90,279,'Bill Payment'), item(366,279,'49.30'), item(552,279,'87,645.42'),
+      item(45,164,'13 Dec'), item(90,164,'Payroll Deposit'), item(457,164,'4,435.20'), item(552,164,'95,543.78'),
+    ]]);
+    expect(rows).toHaveLength(3);
+    expect(rows[0].date).toBe('2024-11-25');
+    expect(rows[0].raw.Amount_2).toBe('4934.74');
+    expect(rows[1].date).toBe('2024-11-25');
+    expect(rows[1].raw.Amount_1).toBe('49.30');
+    expect(rows[2].amount).toBe(4435.20);
+  });
 });

@@ -365,7 +365,7 @@ export default function BankingPage() {
   // Filters
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [homeCurrency, setHomeCurrency] = useState('CAD');
-  const [statusFilter, setStatusFilter] = useState('needsreview');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
 
   // Import wizard
@@ -736,7 +736,7 @@ export default function BankingPage() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Failed to undo this import.');
       setToast({ message: 'Import undone — its transactions were removed.', type: 'success' });
-      fetchAccounts();
+      fetchAccounts(); fetchTransactions();
     } catch (e: any) {
       setToast({ message: e?.message || 'Failed to undo this import.', type: 'danger' });
     } finally {
@@ -2013,6 +2013,8 @@ export default function BankingPage() {
             </div>
           </div>
         
+</div>
+      )}
       {undoTarget && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/50" role="dialog" aria-modal="true">
           <div className="bg-[var(--surface)] rounded-xl p-6 max-w-md w-[92%] shadow-xl">
@@ -2027,8 +2029,6 @@ export default function BankingPage() {
             </div>
           </div>
         </div>
-      )}
-</div>
       )}
     </AppShell>
   );

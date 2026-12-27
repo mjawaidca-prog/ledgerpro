@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
 
     const where: any = { companyId };
     if (accountId) where.financialAccountId = accountId;
-    if (status) {
+    if (status && status !== 'all') {
       if (status === 'needsreview') {
         // Shared definition (lib/banking/counts.ts) — the queue filter and
         // the summary count below MUST use the same status set.

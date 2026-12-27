@@ -572,7 +572,96 @@ export function parseOFX(content: string): ParseResult {
  * Handles: single-column signed amounts, debit/credit columns, balance columns.
  * This is best-effort — low-confidence rows are flagged for human review.
  */
+
+/** Geometry-aware PDF parse: debit/credit/balance columns by x-position.
+ * RBC-style statements print "25 Nov" (no year) and separate debit/credit
+ * columns; plain text extraction loses both, yielding garbled rows. */
+export function rowsFromPdfItems(pages: { x:number; y:number; str:string }[][], endYearIn?: number, endMonthIn?: number): ParsedRow[] {
+    const months: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+    let endYear = endYearIn ?? new Date().getFullYear(); let endMonth = endMonthIn ?? 12;
+    for (const items of pages) {
+      const joined = items.map((i)=>i.str).join(' ');
+      const period = joined.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+(\d{4})\s+to\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+(\d{4})/i);
+      if (period) { endMonth = months[period[3].slice(0,3).toLowerCase()]; endYear = Number(period[4]); }
+    }
+    const rows: ParsedRow[] = [];
+    let lastDate: string | null = null;
+    for (const items of pages) {
+      const byY = new Map<number, typeof items>();
+      for (const it of items) {
+        const key = [...byY.keys()].find((y)=>Math.abs(y-it.y)<=2) ?? Math.round(it.y);
+        byY.set(key, [...(byY.get(key) ?? []), it]);
+      }
+      const lines = [...byY.entries()].sort((a,b)=>b[0]-a[0]).map(([,v])=>v.sort((a,b)=>a.x-b.x));
+      let cols: { debit:number; credit:number; balance:number } | null = null;
+      for (const line of lines) {
+        const text = line.map(i=>i.str).join(' ');
+        const debitH = line.find(i=>/debits?/i.test(i.str));
+        const creditH = line.find(i=>/credits?/i.test(i.str));
+        const balanceH = line.find(i=>/^balance/i.test(i.str));
+        if (debitH && creditH && balanceH) { cols = { debit:debitH.x, credit:creditH.x, balance:balanceH.x }; continue; }
+        if (!cols) continue;
+        if (/closing balance|account fees/i.test(text)) { cols = null; continue; }
+        if (/opening balance/i.test(text)) continue;
+        const dateItem = line.find(i=>/^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/i.test(i.str)
+          || /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})$/i.test(i.str));
+        if (dateItem) {
+          const m = dateItem.str.match(/(\d{1,2})\s+([A-Za-z]{3})|([A-Za-z]{3})\s+(\d{1,2})/)!;
+          const day = Number(m[1] ?? m[4]); const mon = months[(m[2] ?? m[3]).toLowerCase()];
+          const year = mon > endMonth ? endYear - 1 : endYear;
+          lastDate = `${year}-${String(mon).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+        }
+        if (!lastDate) continue;
+        const money = line.filter(i=>/^-?[\d,]+\.\d{2}$/.test(i.str));
+        const desc = line.filter(i=>i.x < cols!.debit - 30 && i !== dateItem && !/^\d{1,2}\s+[A-Za-z]{3}$/.test(i.str))
+          .map(i=>i.str).join(' ').replace(/\s+/g,' ').trim();
+        if (!money.length) {
+          if (desc && rows.length) rows[rows.length-1].description += ' ' + desc;
+          continue;
+        }
+        if (!desc) continue;
+        let debit='', credit='', balance='';
+        for (const amt of money) {
+          const v = amt.str.replace(/,/g,'');
+          if (amt.x >= cols.balance - 30) balance = v;
+          else if (amt.x >= cols.credit - 30) credit = v;
+          else if (amt.x >= cols.debit - 30) debit = v;
+        }
+        if (!debit && !credit) continue;
+        const signed = (credit?Number(credit):0) - (debit?Number(debit):0);
+        rows.push({ date:lastDate, description:desc, amount:signed,
+          balance: balance?Number(balance):undefined,
+          raw:{ Date:lastDate, Description:desc, Amount_1:debit, Amount_2:credit, Amount_3:balance } });
+      }
+    }
+    return rows;
+}
+
+async function parsePDFGeometry(buffer: Buffer): Promise<ParseResult | null> {
+  try {
+    const { getDocumentProxy } = await import('unpdf');
+    const pdf: any = await getDocumentProxy(new Uint8Array(buffer));
+    const pages: { x:number; y:number; str:string }[][] = [];
+    for (let pn = 1; pn <= pdf.numPages; pn++) {
+      const page = await pdf.getPage(pn);
+      const tc = await page.getTextContent();
+      pages.push(tc.items.filter((i:any)=>typeof i.str==='string' && i.str.trim())
+        .map((i:any)=>({ x:i.transform[4], y:i.transform[5], str:i.str.trim() })));
+    }
+    const rows = rowsFromPdfItems(pages);
+    if (!rows.length) return null;
+    return { rows, headers:['Date','Description','Amount_1','Amount_2','Amount_3'], errors:[], fileType:'pdf',
+      columnMeta:[
+        { name:'Amount_1', kind:'positive-only', populatedCount:rows.filter(r=>r.raw.Amount_1).length, avgMagnitude:0, samples:[] },
+        { name:'Amount_2', kind:'positive-only', populatedCount:rows.filter(r=>r.raw.Amount_2).length, avgMagnitude:0, samples:[] },
+        { name:'Amount_3', kind:'balance', populatedCount:rows.filter(r=>r.raw.Amount_3).length, avgMagnitude:0, samples:[] },
+      ] };
+  } catch (e) { return null; }
+}
+
 export async function parsePDF(buffer: Buffer, fileName: string): Promise<ParseResult> {
+  const geometry = await parsePDFGeometry(buffer);
+  if (geometry) return geometry;
   const errors: string[] = [];
   let pdfParseError: string | null = null;
   let usedFallback = false;

@@ -3,6 +3,7 @@ import { requireCompany } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { parseStatementFile } from '@/lib/import-parser';
 import { ensureImportPresets } from '@/lib/banking/presets';
+import { suggestColumnMap, inferDateFormat, inferAmountMode } from '@/lib/banking/suggest-map';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -51,19 +52,24 @@ export async function POST(req: NextRequest) {
     const parsed = await parseStatementFile(buffer, file.name, { hasHeader: preset?.hasHeader !== false });
 
     // Suggested map from the preset's columnMap (or empty for manual mapping).
-    const suggestedMap: Record<string, string> =
+    const presetMap: Record<string, string> =
       preset && preset.columnMap && typeof preset.columnMap === 'object'
         ? { ...(preset.columnMap as Record<string, string>) }
         : {};
+    // Auto-detect from headers first (Date,Description,Amount,Balance etc.),
+    // preset entries for columns actually in the file win.
+    const suggestedMap: Record<string, string> = { ...suggestColumnMap(parsed.headers, parsed.fileType) };
+    for (const [col, field] of Object.entries(presetMap)) {
+      if (parsed.headers.includes(col)) suggestedMap[col] = field;
+    }
 
     // Column samples for the mapping UI.
-    const columns = parsed.headers.map((h) => {
-      const samples: string[] = [];
-      for (const row of parsed.rows) {
-        if (row.raw[h] !== undefined && row.raw[h] !== '' && samples.length < 3) samples.push(row.raw[h]);
-      }
-      return { name: h, sampleValues: samples };
-    });
+    // Samples from the first rows only — never pull a later row's value
+    // into row 1's sample (misleading mapping preview).
+    const columns = parsed.headers.map((h) => ({
+      name: h,
+      sampleValues: parsed.rows.slice(0, 3).map((row) => row.raw[h] ?? ''),
+    }));
 
     // Date range on file — from the preset's date column or any mapped date.
     const dateField = suggestedMap && Object.entries(suggestedMap).find(([, f]) => f === 'date')?.[0];
@@ -105,8 +111,8 @@ export async function POST(req: NextRequest) {
         fileType: parsed.fileType,
         columns,
         suggestedMap,
-        detectedDateFormat: preset?.dateFormat ?? null,
-        amountMode: preset?.amountMode ?? null,
+        detectedDateFormat: preset?.dateFormat ?? inferDateFormat(dateField ? parsed.rows.slice(0,5).map(r=>r.raw[dateField]) : []),
+        amountMode: preset?.amountMode ?? inferAmountMode(suggestedMap),
         hasHeader: preset?.hasHeader ?? true,
         isDateAmbiguous,
         rangeStart,

@@ -135,10 +135,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
         setDateFormat(data.detectedDateFormat ?? '');
         setAmountMode(data.amountMode ?? 'signed');
 
-        if (data.detectedDateFormat) {
-          // Preset knows the format — skip straight to mapping (step 2).
-          setStep(2);
-        }
+        setStep(2);
       } catch (e: any) {
         setError(e.message);
       } finally {
@@ -428,7 +425,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
                     </select>
                   </div>
                   <div className="font-mono text-[10.5px] text-[var(--text-faint)]">
-                    {field === 'description' ? 'Rules match against this.' : field === 'amount_signed' ? 'Negative means money out.' : field === 'statement_balance' ? 'Used to catch a missed row.' : field === 'ignore' ? 'Same on every row.' : ''}
+                    {field === 'description' ? 'Rules match against this.' : field === 'amount_signed' ? 'Negative means money out.' : field === 'statement_balance' ? 'Used to catch a missed row.' : field === 'ignore' ? 'Not imported.' : ''}
                   </div>
                 </div>
               );
@@ -451,6 +448,14 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
             {parseData.isDateAmbiguous && (
               <div className="text-xs text-[var(--warning)]">8/14/2026 reads as August 14, not February 8.</div>
             )}
+            <div>
+              <label className="block text-xs text-[var(--text-muted)] mb-1">Amount mode</label>
+              <select value={amountMode} onChange={(e) => setAmountMode(e.target.value as 'signed' | 'debit_credit')}
+                className="border border-[var(--border)] rounded-[var(--r-lg)] bg-[var(--surface)] px-3 py-2 text-[13px] text-[var(--text)] outline-none">
+                <option value="signed">Signed amount</option>
+                <option value="debit_credit">Money out / Money in</option>
+              </select>
+            </div>
             <div className="flex-1" />
             <label className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
               <input type="checkbox" checked={savePreset} onChange={(e) => setSavePreset(e.target.checked)} className="accent-[var(--primary)]" />

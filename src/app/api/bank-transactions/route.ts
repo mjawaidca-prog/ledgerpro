@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCompany } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
+import { TO_REVIEW_STATUSES } from '@/lib/banking/counts';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,7 +24,7 @@ export async function GET(req: NextRequest) {
     if (accountId) where.financialAccountId = accountId;
 
     const rows = await db.transaction.findMany({
-      where: { ...where, status: { notIn: ['excluded', 'transfer', 'voided'] } },
+      where: { ...where, status: { in: [...TO_REVIEW_STATUSES, 'categorized'] } },
       orderBy: { date: 'desc' },
       take: limit,
       include: {
@@ -138,11 +139,11 @@ export async function GET(req: NextRequest) {
 
     // Stat tiles — real counts.
     const [toReview, categorized, postedThisMonth, suggestedCount] = await Promise.all([
-      db.transaction.count({ where: { ...where, status: 'toreview' } }),
-      db.transaction.count({ where: { ...where, categoryId: { not: null }, status: { not: 'reconciled' } } }),
+      db.transaction.count({ where: { ...where, status: { in: [...TO_REVIEW_STATUSES] } } }),
+      db.transaction.count({ where: { ...where, status: 'categorized' } }),
       db.transaction.count({
         where: {
-          ...where,
+          companyId,
           status: 'reconciled',
           updatedAt: { gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1) },
         },
