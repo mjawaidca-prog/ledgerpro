@@ -9,6 +9,7 @@ import { cn } from '@/lib/cn';
 import { ArrowLeft, Loader2, Check, Upload, ArrowRight } from 'lucide-react';
 import { N, SIGNED } from '@/lib/fx-format';
 import { fetchWithTenantHeaders, resolveTenantHeaders } from '@/lib/tenant-client';
+import { mergeParsedStatements, MAX_IMPORT_FILES, type ParsedStatement } from '@/lib/banking/merge-imports';
 
 type Step = 1 | 2 | 3;
 
@@ -42,6 +43,14 @@ interface ParseData {
   rows: { raw: Record<string, string> }[];
   lastImportAt: string | null;
   overlapNote: string;
+  fileNames?: string[];
+  files?: { name: string; rows: number; size: number }[];
+}
+
+interface SelectedFile {
+  id: string;
+  file: File;
+  checked: boolean;
 }
 
 interface DryRunData {
@@ -83,6 +92,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
   const [presets, setPresets] = useState<Preset[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [parseData, setParseData] = useState<ParseData | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,43 +117,62 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
       .catch(() => {});
   }, []);
 
-  const handleFile = useCallback(
-    async (file: File) => {
-      setBusy(true);
-      setError(null);
-      setParseData(null);
-      setDryRun(null);
-      try {
+  const addFiles = useCallback((files: FileList | File[]) => {
+    const incoming = Array.from(files);
+    setError(null);
+    setSelectedFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.file.name}|${f.file.size}|${f.file.lastModified}`));
+      const next = [...prev];
+      for (const file of incoming) {
+        const key = `${file.name}|${file.size}|${file.lastModified}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        next.push({ id: key, file, checked: true });
+      }
+      return next.slice(0, MAX_IMPORT_FILES);
+    });
+  }, []);
+
+  const checkedFiles = selectedFiles.filter((f) => f.checked);
+
+  const readSelected = useCallback(async () => {
+    const files = selectedFiles.filter((f) => f.checked).map((f) => f.file);
+    if (files.length === 0) {
+      setError('Tick at least one statement file to import.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setParseData(null);
+    setDryRun(null);
+    try {
+      const parts: ParsedStatement[] = [];
+      for (const file of files) {
         const form = new FormData();
         form.append('file', file);
         form.append('accountId', params.accountId);
         if (selectedPresetId) form.append('presetId', selectedPresetId);
-
         const res = await fetchWithTenantHeaders('/api/imports/parse', { method: 'POST', body: form });
         const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? 'Failed to read the file');
-
-        const data: ParseData = json.data;
-        setParseData(data);
-
-        // Seed the mapping from the preset's suggested map.
-        const initialMap: Record<string, string> = { ...data.suggestedMap };
-        for (const col of data.columns) {
-          if (initialMap[col.name] === undefined) initialMap[col.name] = 'ignore';
-        }
-        setMap(initialMap);
-        setDateFormat(data.detectedDateFormat ?? '');
-        setAmountMode(data.amountMode ?? 'signed');
-
-        setStep(2);
-      } catch (e: any) {
-        setError(e.message);
-      } finally {
-        setBusy(false);
+        if (!res.ok) throw new Error(`${file.name}: ${json.error ?? 'Failed to read the file'}`);
+        parts.push(json.data as ParsedStatement);
       }
-    },
-    [params.accountId, selectedPresetId]
-  );
+      const data: ParseData = mergeParsedStatements(parts);
+      setParseData(data);
+      const initialMap: Record<string, string> = { ...data.suggestedMap };
+      for (const col of data.columns) {
+        if (initialMap[col.name] === undefined) initialMap[col.name] = 'ignore';
+      }
+      setMap(initialMap);
+      setDateFormat(data.detectedDateFormat ?? '');
+      setAmountMode(data.amountMode ?? 'signed');
+      setStep(2);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }, [params.accountId, selectedPresetId, selectedFiles]);
 
   const checkDuplicates = async () => {
     if (!parseData) return;
@@ -243,7 +272,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
       })}
       <div className="flex-1" />
       <div className="font-mono text-[11px] text-[var(--text-faint)]">
-        {parseData ? `${parseData.fileName} · ${parseData.rowsTotal} rows · ${(parseData.fileSize / 1024).toFixed(1)} KB` : 'no file chosen yet'}
+        {parseData ? `${parseData.fileNames && parseData.fileNames.length > 1 ? `${parseData.fileNames.length} files` : parseData.fileName} · ${parseData.rowsTotal} rows · ${(parseData.fileSize / 1024).toFixed(1)} KB` : selectedFiles.length ? `${checkedFiles.length} of ${selectedFiles.length} files ticked` : 'no files chosen yet'}
       </div>
     </div>
   );
@@ -265,7 +294,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
 
       <h1 className="text-2xl font-bold tracking-[var(--tracking-tighter)] text-[var(--text-strong)]">Import a statement</h1>
       <p className="text-sm text-[var(--text-muted)] mt-1 max-w-[640px] mb-6">
-        Three steps: read the file, confirm the columns, deal with anything that looks like a duplicate. A saved preset skips the middle step next time.
+        Select one statement or tick several months together — they merge into one preview. Then confirm the columns and deal with anything that looks like a duplicate.
       </p>
 
       {stepper}
@@ -288,8 +317,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
                   e.preventDefault();
                   setDragActive(false);
                   if (busy) return;
-                  const f = e.dataTransfer.files?.[0];
-                  if (f) handleFile(f);
+                  if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files);
                 }}
                 className={cn(
                   'block border-2 border-dashed rounded-[var(--r-xl)] p-10 text-center transition-colors',
@@ -300,8 +328,8 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
                 )}
               >
                 <Upload size={22} className="mx-auto text-[var(--text-muted)]" />
-                <div className="text-sm font-semibold text-[var(--text-strong)] mt-2">Drop your statement here</div>
-                <div className="text-xs text-[var(--text-muted)] mt-1">or choose a file from your computer</div>
+                <div className="text-sm font-semibold text-[var(--text-strong)] mt-2">Drop your statements here</div>
+                <div className="text-xs text-[var(--text-muted)] mt-1">or choose files from your computer — select up to 12 months at once</div>
                 <div className="flex items-center justify-center gap-2 mt-3">
                   {['.csv', '.ofx', '.qfx'].map((ext) => (
                     <span key={ext} className="px-2 py-0.5 rounded-full bg-[var(--success-soft)] border border-[var(--success-soft-border)] font-mono text-[10.5px] text-[var(--success)]">{ext}</span>
@@ -312,11 +340,11 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
               <input
                 id="statement-file"
                 type="file"
-                accept=".csv,.ofx,.qfx,.pdf"
+                multiple
+                accept=".csv,.ofx,.qfx,.qif,.pdf"
                 className="hidden"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleFile(f);
+                  if (e.target.files?.length) addFiles(e.target.files);
                   e.target.value = '';
                 }}
               />
@@ -325,7 +353,44 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
               </div>
               {busy && (
                 <div className="flex items-center gap-2 text-sm text-[var(--text-muted)] mt-3">
-                  <Loader2 size={15} className="animate-spin text-[var(--primary)]" /> Reading the file…
+                  <Loader2 size={15} className="animate-spin text-[var(--primary)]" /> Reading {checkedFiles.length} file{checkedFiles.length === 1 ? '' : 's'}…
+                </div>
+              )}
+              {selectedFiles.length > 0 && (
+                <div className="mt-4 bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] overflow-hidden">
+                  <div className="px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-center gap-3">
+                    <div className="text-sm font-semibold text-[var(--text-strong)] flex-1">
+                      {checkedFiles.length} of {selectedFiles.length} statements ticked
+                    </div>
+                    <button type="button" className="text-xs text-[var(--primary)] font-medium"
+                      onClick={() => setSelectedFiles((prev) => prev.map((f) => ({ ...f, checked: true })))}>Tick all</button>
+                    <button type="button" className="text-xs text-[var(--primary)] font-medium"
+                      onClick={() => setSelectedFiles((prev) => prev.map((f) => ({ ...f, checked: false })))}>Untick all</button>
+                    <button type="button" className="text-xs text-[var(--text-muted)] font-medium"
+                      onClick={() => setSelectedFiles([])}>Clear</button>
+                  </div>
+                  {selectedFiles.map((entry) => (
+                    <label key={entry.id} className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--surface-3)] last:border-b-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={entry.checked}
+                        onChange={(e) => setSelectedFiles((prev) => prev.map((f) => f.id === entry.id ? { ...f, checked: e.target.checked } : f))}
+                        className="w-4 h-4 accent-[var(--primary)]"
+                      />
+                      <span className="flex-1 text-[13px] text-[var(--text)] truncate">{entry.file.name}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-faint)]">{(entry.file.size / 1024).toFixed(1)} KB</span>
+                      <button type="button" aria-label={`Remove ${entry.file.name}`}
+                        className="text-[var(--text-faint)] hover:text-[var(--danger)] text-sm leading-none"
+                        onClick={(e) => { e.preventDefault(); setSelectedFiles((prev) => prev.filter((f) => f.id !== entry.id)); }}>×</button>
+                    </label>
+                  ))}
+                  <div className="px-4 py-3 border-t border-[var(--border)]">
+                    <button type="button" onClick={readSelected} disabled={busy || checkedFiles.length === 0}
+                      className="w-full rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:bg-[var(--text-faint)] text-white text-[13.5px] font-semibold px-5 py-2.5 transition-all flex items-center justify-center gap-2">
+                      {busy && <Loader2 size={15} className="animate-spin" />}
+                      Read {checkedFiles.length} ticked statement{checkedFiles.length === 1 ? '' : 's'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -375,18 +440,19 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
                 <Toggle label="Apply rules on the way in" hint="Categorized rows still wait for confirmation." on={applyRules} onChange={setApplyRules} />
                 <Toggle label="Auto-post exact invoice matches" hint="Off by default — a match on amount alone is not proof of payment." on={autoPostExact} onChange={setAutoPostExact} />
               </div>
-              <label
-                htmlFor="statement-file"
-                aria-disabled={busy}
+              <button
+                type="button"
+                onClick={readSelected}
+                disabled={busy || checkedFiles.length === 0}
                 className={cn(
                   'block w-full text-center rounded-full text-white text-[13.5px] font-semibold px-5 py-2.5 transition-all',
-                  busy
-                    ? 'bg-[var(--text-faint)] opacity-60 pointer-events-none'
+                  busy || checkedFiles.length === 0
+                    ? 'bg-[var(--text-faint)] opacity-60'
                     : 'bg-[var(--primary)] hover:bg-[var(--primary-hover)] cursor-pointer active:translate-y-[1px]'
                 )}
               >
-                Read the file
-              </label>
+                Read {checkedFiles.length || ''} ticked statement{checkedFiles.length === 1 ? '' : 's'}
+              </button>
             </div>
           </div>
         </div>
@@ -400,6 +466,9 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
               <div className="text-sm font-semibold text-[var(--text-strong)]">Map the columns</div>
               <div className="text-xs text-[var(--text-muted)] mt-0.5">
                 {Object.values(map).filter((v) => v !== 'ignore').length} of {parseData.columns.length} columns recognised from the file header.
+                {parseData.files && parseData.files.length > 1 && (
+                  <> Merged {parseData.files.length} files ({parseData.rowsTotal} rows): {parseData.files.map((f) => `${f.name} · ${f.rows}`).join('  |  ')}</>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-[170px_200px_40px_200px_1fr] px-4 py-2 bg-[var(--surface-2)] border-b border-[var(--border)] font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-faint)]">
@@ -572,7 +641,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
             <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] p-5">
               <div className="font-mono text-[10.5px] uppercase tracking-[0.10em] text-[var(--text-muted)] mb-3">What will happen</div>
               <div className="space-y-2 text-[13px]">
-                <div className="flex justify-between"><span className="text-[var(--text-muted)]">Rows in the file</span><span className="font-mono tabular-nums text-[var(--text)]">{dryRun.totals.rowsInFile}</span></div>
+                <div className="flex justify-between"><span className="text-[var(--text-muted)]">Rows in {parseData?.files && parseData.files.length > 1 ? `${parseData.files.length} files` : 'the file'}</span><span className="font-mono tabular-nums text-[var(--text)]">{dryRun.totals.rowsInFile}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--text-muted)]">Skipped as duplicates</span><span className="font-mono tabular-nums text-[var(--warning)]">{skipRows.size - dryRun.lockedRows.length > 0 ? skipRows.size - dryRun.lockedRows.length : dryRun.totals.skippedDuplicate}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--text-muted)]">Skipped — locked period</span><span className="font-mono tabular-nums text-[var(--text)]">{dryRun.totals.skippedLocked}</span></div>
                 <div className="flex justify-between pt-2 border-t border-[var(--border)]"><span className="text-[var(--text-strong)] font-semibold">New transactions</span><span className="font-mono tabular-nums font-bold text-[var(--text-strong)]">{dryRun.totals.newTransactions}</span></div>
