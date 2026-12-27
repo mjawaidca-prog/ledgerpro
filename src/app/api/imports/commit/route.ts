@@ -74,7 +74,7 @@ export async function POST(req: NextRequest) {
     if (savePreset) {
       await db.importPreset.upsert({
         where: { id: `company-${accountId}` },
-        update: { columnMap: map as any, headerSignature: null },
+        update: { columnMap: map as any, headerSignature: Object.keys(map).sort().join('|') },
         create: {
           id: `company-${accountId}`,
           companyId,
@@ -85,6 +85,7 @@ export async function POST(req: NextRequest) {
           dateFormat: dateFormat as any,
           amountMode: amountMode as any,
           columnMap: map as any,
+          headerSignature: Object.keys(map).sort().join('|'),
           isSystem: false,
         },
       });

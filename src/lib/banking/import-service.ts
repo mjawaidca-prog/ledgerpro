@@ -139,6 +139,11 @@ export function normalizeRows(input: {
       amount = parseMoney(get('amount_signed'));
     }
 
+    if (amount === 0) {
+      errors.push(`Row ${row.rowIndex + 1}: amount is $0 — check the amount column mapping (signed vs debit/credit)`);
+      continue;
+    }
+
     const balanceRaw = get('statement_balance');
     const statementBalance = balanceRaw ? parseMoney(balanceRaw) : null;
 
@@ -408,6 +413,8 @@ export async function commitImport(input: {
     }));
 
     let rulesApplied = 0;
+    const coaCache = new Map<string, string | null>();
+    const ruleHitCounts = new Map<string, number>();
     const rowsData = [];
     for (const n of toImport) {
       let categoryId: string | null = null;
@@ -421,17 +428,20 @@ export async function commitImport(input: {
         if (hit) {
           appliedRuleId = hit.rule.id;
           if (hit.categoryCode) {
-            const coa = await tx.chartOfAccount.findFirst({
-              where: { companyId: input.companyId, code: hit.categoryCode, active: true },
-              select: { id: true },
-            });
-            categoryId = coa?.id ?? null;
+            if (!coaCache.has(hit.categoryCode)) {
+              const coa = await tx.chartOfAccount.findFirst({
+                where: { companyId: input.companyId, code: hit.categoryCode, active: true },
+                select: { id: true },
+              });
+              coaCache.set(hit.categoryCode, coa?.id ?? null);
+            }
+            categoryId = coaCache.get(hit.categoryCode) ?? null;
           }
           taxCode = hit.taxCode;
           taxRate = hit.taxRate !== null ? new Prisma.Decimal(hit.taxRate) : null;
           contactId = hit.contactId;
           if (hit.categoryCode && categoryId) rulesApplied++;
-          await tx.bankRule.update({ where: { id: hit.rule.id }, data: { appliedCount: { increment: 1 } } });
+          ruleHitCounts.set(hit.rule.id, (ruleHitCounts.get(hit.rule.id) ?? 0) + 1);
         }
       }
 
@@ -457,6 +467,10 @@ export async function commitImport(input: {
         status: 'toreview' as any,
         source: (input.fileType === 'ofx' || input.fileType === 'qfx' ? 'ofx' : input.fileType) as any,
       });
+    }
+
+    for (const [ruleId, hits] of ruleHitCounts) {
+      await tx.bankRule.update({ where: { id: ruleId }, data: { appliedCount: { increment: hits } } });
     }
 
     if (rowsData.length) {
@@ -546,7 +560,7 @@ export async function commitImport(input: {
       categorization,
       aiSuggested,
     };
-  });
+  }, { maxWait: 10000, timeout: 120000 });
 }
 
 export async function reverseImport(input: {

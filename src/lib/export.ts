@@ -193,7 +193,7 @@ export function exportGL(data: any): void {
   const rows = (data.rows || []).map((r: any) => [
     data.account?.code || r.glAccountCode || '',
     data.account?.name || '',
-    new Date(r.date).toLocaleDateString(),
+    new Date(r.date).toLocaleDateString(undefined, { timeZone: 'UTC' }),
     r.description,
     r.sourceType + (r.sourceId ? ' ' + r.sourceId : ''),
     r.debit > 0 ? fmt(r.debit) : '',
@@ -241,7 +241,7 @@ export function exportContacts(contacts: any[]): void {
 export function exportTransactions(transactions: any[]): void {
   const headers = ['Date', 'Description', 'Merchant', 'Amount', 'Category', 'Status', 'Account'];
   const rows = transactions.map((t: any) => [
-    new Date(t.date).toLocaleDateString(), t.description, t.merchant || '',
+    new Date(t.date).toLocaleDateString(undefined, { timeZone: 'UTC' }), t.description, t.merchant || '',
     fmt(t.amount), t.category?.name || '', t.status, t.account?.name || '',
   ]);
   downloadCSV(`transactions-export.csv`, headers, rows);

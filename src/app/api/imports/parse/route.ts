@@ -39,11 +39,13 @@ export async function POST(req: NextRequest) {
 
     await ensureImportPresets();
 
+    // Saved mapping: explicit preset, else this account's saved mapping
+    // (company-{accountId}, written on commit when "Save as preset" was on).
     const preset = presetId
       ? await db.importPreset.findFirst({
           where: { OR: [{ id: presetId }, { id: presetId, companyId }, { id: presetId, companyId: null }] },
         })
-      : null;
+      : await db.importPreset.findFirst({ where: { id: `company-${accountId}`, companyId } });
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const parsed = await parseStatementFile(buffer, file.name, { hasHeader: preset?.hasHeader !== false });

@@ -1,4 +1,6 @@
 import { format, isValid, parse } from 'date-fns';
+import Papa from 'papaparse';
+import { parseSync as parseOfxSync } from 'ofx-js';
 import { inflateSync } from 'node:zlib';
 
 /**
@@ -446,43 +448,28 @@ function decodeAscii85(input: string): string {
 export function parseCSV(content: string, opts?: { hasHeader?: boolean }): ParseResult {
   const errors: string[] = [];
   const hasHeader = opts?.hasHeader !== false;
-  const lines = content.split('\n').filter((l) => l.trim());
-
-  if (lines.length < (hasHeader ? 2 : 1)) {
+  // PapaParse (MIT): delimiter auto-detection, quoted fields incl. embedded
+  // commas/newlines, BOM handling — replaces the hand-rolled line splitter
+  // that broke on quoted descriptions and semicolon/tab bank exports.
+  const parsed = Papa.parse<string[]>(content.replace(/^\uFEFF/, ''), {
+    header: false,
+    skipEmptyLines: 'greedy',
+  });
+  for (const e of parsed.errors) errors.push(`Row ${(e.row ?? 0) + 1}: ${e.message}`);
+  const matrix = (parsed.data as string[][]).filter((r) => r.some((v) => String(v ?? '').trim()));
+  if (matrix.length < (hasHeader ? 2 : 1)) {
     return { rows: [], headers: [], errors: ['File has no data rows'], fileType: 'csv' };
   }
-
-  // Detect delimiter
-  const firstLine = lines[0];
-  const delimiter = firstLine.includes('\t') ? '\t' : ',';
-
-  const startRow = hasHeader ? 1 : 0;
   const headers = hasHeader
-    ? parseCSVLine(firstLine, delimiter)
-    : parseCSVLine(firstLine, delimiter).map((_, idx) => `Column ${idx + 1}`);
+    ? matrix[0].map((h) => String(h ?? '').trim())
+    : matrix[0].map((_, idx) => `Column ${idx + 1}`);
   const rows: ParsedRow[] = [];
-
-  for (let i = startRow; i < lines.length; i++) {
-    try {
-      const values = parseCSVLine(lines[i], delimiter);
-      if (values.length === 0 || values.every((v) => !v.trim())) continue;
-
-      const raw: Record<string, string> = {};
-      headers.forEach((h, idx) => {
-        raw[h] = values[idx]?.trim() ?? '';
-      });
-
-      rows.push({
-        date: '',
-        description: '',
-        amount: 0,
-        raw,
-      });
-    } catch {
-      errors.push(`Row ${i + 1}: could not parse`);
-    }
+  for (let i = hasHeader ? 1 : 0; i < matrix.length; i++) {
+    const values = matrix[i];
+    const raw: Record<string, string> = {};
+    headers.forEach((h, idx) => { raw[h] = String(values[idx] ?? '').trim(); });
+    rows.push({ date: '', description: '', amount: 0, raw });
   }
-
   return { rows, headers, errors, fileType: 'csv' };
 }
 
@@ -492,6 +479,45 @@ export function parseCSV(content: string, opts?: { hasHeader?: boolean }): Parse
 export function parseOFX(content: string): ParseResult {
   const errors: string[] = [];
   const rows: ParsedRow[] = [];
+
+  // ofx-js (MIT) strict-ish parse first; regex fallback below for the
+  // malformed SGML some banks ship.
+  try {
+    const doc: any = parseOfxSync(content);
+    const lists: any[] = [];
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.STMTTRN) lists.push(...(Array.isArray(node.STMTTRN) ? node.STMTTRN : [node.STMTTRN]));
+      Object.values(node).forEach(walk);
+    };
+    walk(doc?.OFX ?? doc);
+    for (const t of lists) {
+      const dateStr = String(t.DTPOSTED ?? t.DTUSER ?? '');
+      let amount = parseFloat(String(t.TRNAMT ?? ''));
+      if (!Number.isFinite(amount)) continue;
+      const type = String(t.TRNTYPE ?? '');
+      if (type === 'DEBIT' && amount > 0) amount = -amount;
+      const description = String(t.NAME ?? t.MEMO ?? '').trim();
+      rows.push({
+        date: normalizeStatementDate(dateStr) ?? dateStr,
+        description,
+        amount,
+        raw: {
+          Date: dateStr,
+          Description: description,
+          Amount: String(amount),
+          Type: type,
+          Reference: String(t.CHECKNUM ?? t.REFNUM ?? ''),
+          FITID: String(t.FITID ?? ''),
+        },
+      });
+    }
+    if (rows.length > 0) {
+      return { rows, headers: ['Date', 'Description', 'Amount', 'Type', 'Reference', 'FITID'], errors, fileType: 'ofx' };
+    }
+  } catch {
+    // fall through to regex parser
+  }
 
   // Extract STMTTRN blocks
   const txnRegex = /<STMTTRN>([\s\S]*?)<\/STMTTRN>/g;
@@ -553,6 +579,19 @@ export async function parsePDF(buffer: Buffer, fileName: string): Promise<ParseR
   let text = '';
 
   try {
+    // unpdf bundles Mozilla pdf.js (Apache-2.0) — primary text extraction.
+    try {
+      const { extractText, getDocumentProxy } = await import('unpdf');
+      const pdf = await getDocumentProxy(new Uint8Array(buffer));
+      const extracted = await extractText(pdf, { mergePages: true });
+      text = typeof extracted.text === 'string' ? extracted.text : (extracted.text as string[]).join('\n');
+      if (text && text.trim().length > 0) usedFallback = false;
+      else text = '';
+    } catch (unpdfErr) {
+      pdfParseError = unpdfErr instanceof Error ? unpdfErr.message : String(unpdfErr);
+      text = '';
+    }
+    if (!text) {
     // Robust import: pdf-parse is CJS; ESM import wraps it in { default }
     let pdfParse: any = null;
     try {
@@ -611,6 +650,7 @@ export async function parsePDF(buffer: Buffer, fileName: string): Promise<ParseR
       }
     }
 
+    }
     if (!text || text.trim().length === 0) {
       const detail = pdfParseError ? ` (reason: ${pdfParseError})` : '';
       errors.push(

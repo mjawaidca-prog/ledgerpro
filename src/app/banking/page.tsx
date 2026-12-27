@@ -352,6 +352,10 @@ export default function BankingPage() {
   // Banking-overhaul state
   const [recentImports, setRecentImports] = useState<{ id: string; date: string; fileName: string; accountName: string; rows: number; skipped: number; status: string; reversibleUntil?: string | null; reversedAt?: string | null }[]>([]);
   const [undoingImportId, setUndoingImportId] = useState<string | null>(null);
+  const [undoTarget, setUndoTarget] = useState<{ id: string; fileName: string } | null>(null);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [bulkCategoryCode, setBulkCategoryCode] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [reminder, setReminder] = useState<{ cadence: string; dayOfMonth: number | null; dayOfWeek: number | null; accountIds: string[]; nextRunAt: string } | null>(null);
   const [reminderOpen, setReminderOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
@@ -675,6 +679,30 @@ export default function BankingPage() {
     }
   }
 
+  async function bulkAction(kind: 'categorize' | 'exclude' | 'restore') {
+    const ids = Array.from(checkedIds);
+    if (!ids.length) return;
+    if (kind === 'categorize' && !bulkCategoryCode) { setToast({ message: 'Pick a category first.', type: 'danger' }); return; }
+    setBulkBusy(true);
+    try {
+      const url = kind === 'categorize' ? '/api/bank-transactions/bulk-categorize' : '/api/bank-transactions/bulk-status';
+      const payload = kind === 'categorize'
+        ? { transactionIds: ids, categoryCode: bulkCategoryCode }
+        : { transactionIds: ids, action: kind };
+      const res = await fetchWithTenantHeaders(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Bulk action failed');
+      const n = json.data?.categorized ?? json.data?.updated ?? 0;
+      setToast({ message: `${n} transaction(s) ${kind === 'categorize' ? 'categorized' : kind === 'exclude' ? 'excluded' : 'restored'}${json.data?.skipped ? `, ${json.data.skipped} skipped` : ''}.`, type: 'success' });
+      setCheckedIds(new Set());
+      fetchTransactions(); fetchAccounts();
+    } catch (e: any) {
+      setToast({ message: e?.message || 'Bulk action failed', type: 'danger' });
+    } finally { setBulkBusy(false); }
+  }
+
   async function deleteTransaction(txId: string) {
     if (!window.confirm('Delete this transaction? This cannot be undone.')) return;
     try {
@@ -701,7 +729,7 @@ export default function BankingPage() {
   // posted/matched) and its error message is shown verbatim so the user
   // learns WHY an import cannot be undone instead of hitting a dead end.
   async function undoImport(imp: { id: string; fileName: string }) {
-    if (!confirm(`Undo the import of "${imp.fileName}"? Its transactions will be removed. This only works within 24 hours of importing and before any of its rows are posted.`)) return;
+    setUndoTarget(null);
     setUndoingImportId(imp.id);
     try {
       const res = await fetchWithTenantHeaders(`/api/imports/${imp.id}/reverse`, { method: 'POST' });
@@ -1547,7 +1575,7 @@ export default function BankingPage() {
                 <span className="w-[92px] text-right">
                   {!imp.reversedAt && (
                     <button
-                      onClick={() => undoImport(imp)}
+                      onClick={() => setUndoTarget(imp)}
                       disabled={undoingImportId === imp.id}
                       className="text-xs font-medium text-[var(--danger)] hover:underline disabled:opacity-50"
                       title="Reverse this import (24-hour window, and only before its rows are posted)"
@@ -1671,6 +1699,20 @@ export default function BankingPage() {
           <span className="w-[180px]">Status</span>
         </div>
 
+        {checkedIds.size > 0 && (
+          <div className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-[var(--border)] bg-[var(--surface-2)]">
+            <span className="text-xs font-semibold">{checkedIds.size} selected</span>
+            <select value={bulkCategoryCode} onChange={(e) => setBulkCategoryCode(e.target.value)}
+              className="h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)]">
+              <option value="">Category...</option>
+              {chartAccounts.map((cat) => (<option key={cat.id} value={cat.code}>{cat.code} — {cat.name}</option>))}
+            </select>
+            <button disabled={bulkBusy} onClick={() => bulkAction('categorize')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Categorize all</button>
+            <button disabled={bulkBusy} onClick={() => bulkAction('exclude')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Exclude all</button>
+            <button disabled={bulkBusy} onClick={() => bulkAction('restore')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Restore all</button>
+            <button onClick={() => setCheckedIds(new Set())} className="text-xs px-3 h-[30px]">Clear</button>
+          </div>
+        )}
         <div className="divide-y divide-[var(--border)] max-h-[600px] overflow-y-auto">
           {txLoading ? (
             <div className="flex items-center justify-center py-12 text-[var(--text-muted)]">
@@ -1694,9 +1736,12 @@ export default function BankingPage() {
                     isExcluded && 'opacity-50'
                   )}
                 >
-                  {/* Date */}
+                  <input type="checkbox" aria-label="Select transaction"
+                    checked={checkedIds.has(tx.id)}
+                    onChange={(e) => setCheckedIds((prev) => { const next = new Set(prev); e.target.checked ? next.add(tx.id) : next.delete(tx.id); return next; })} />
+                  {/* Date — UTC: statement dates are calendar dates, local TZ shifted them -1 day */}
                   <span className="w-[110px] text-sm text-[var(--text)] font-mono">
-                    {format(new Date(tx.date), 'MMM d, yyyy')}
+                    {new Date(tx.date).toLocaleDateString('en-CA', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })}
                   </span>
 
                   {/* Description */}
@@ -1763,6 +1808,18 @@ export default function BankingPage() {
                     )}
 
                     <div className="flex items-center gap-1 ml-auto">
+                      {tx.status === 'excluded' && (
+                        <button onClick={async () => {
+                            const res = await fetchWithTenantHeaders('/api/bank-transactions/bulk-status', {
+                              method: 'POST', headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ transactionIds: [tx.id], action: 'restore' }),
+                            });
+                            if (res.ok) { setToast({ message: 'Transaction restored to To Review.', type: 'success' }); fetchTransactions(); }
+                            else setToast({ message: 'Failed to restore', type: 'danger' });
+                          }}
+                          className="text-xs px-2 h-[28px] rounded-md border border-[var(--border)]"
+                          title="Restore to To Review">Restore</button>
+                      )}
                       {tx.status === 'toreview' && (
                         <>
                           <button
@@ -1955,7 +2012,23 @@ export default function BankingPage() {
               </Button>
             </div>
           </div>
+        
+      {undoTarget && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/50" role="dialog" aria-modal="true">
+          <div className="bg-[var(--surface)] rounded-xl p-6 max-w-md w-[92%] shadow-xl">
+            <h3 className="t-h3 mb-2">Undo this import?</h3>
+            <p className="text-sm text-[var(--text-muted)]">
+              Undo the import of “{undoTarget.fileName}”? Its transactions will be removed.
+              This only works within 24 hours of importing and before any of its rows are posted.
+            </p>
+            <div className="flex justify-end gap-2 mt-5">
+              <button onClick={() => setUndoTarget(null)} className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)]">Cancel</button>
+              <button onClick={() => undoImport(undoTarget)} className="text-sm px-4 h-[36px] rounded-md bg-[var(--danger)] text-white">Undo import</button>
+            </div>
+          </div>
         </div>
+      )}
+</div>
       )}
     </AppShell>
   );
