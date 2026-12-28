@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 // existing Chart of Accounts. Doesn't write anything — /confirm does that.
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();

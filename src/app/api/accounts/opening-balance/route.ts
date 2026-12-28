@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 // POST — set opening balance on a financial account
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();

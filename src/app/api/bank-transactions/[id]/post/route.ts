@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 /** POST /api/bank-transactions/[id]/post — post a categorized row (splits-aware). */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   try {
-    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const tx = await db.transaction.findUnique({

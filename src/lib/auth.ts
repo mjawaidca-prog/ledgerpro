@@ -61,8 +61,8 @@ export const authOptions: NextAuthOptions = {
           throw new Error('Email and password are required');
         }
 
-        const user = await db.user.findUnique({
-          where: { email: credentials.email },
+        const user = await db.user.findFirst({
+          where: { email: { equals: credentials.email.trim().toLowerCase(), mode: 'insensitive' } },
           include: {
             memberships: {
               include: { company: true },
@@ -106,7 +106,14 @@ export const authOptions: NextAuthOptions = {
             throw new Error('Invalid authentication code');
           }
           if (remainingHashes.length !== user.mfaBackupCodes.length) {
-            await db.user.update({ where: { id: user.id }, data: { mfaBackupCodes: remainingHashes } });
+            // Atomic consume: only succeeds if the stored array is still
+            // exactly what we read — a concurrent replay of the same code
+            // loses the race and is rejected.
+            const consumed = await db.user.updateMany({
+              where: { id: user.id, mfaBackupCodes: { equals: user.mfaBackupCodes } },
+              data: { mfaBackupCodes: remainingHashes },
+            });
+            if (consumed.count !== 1) throw new Error('Invalid authentication code');
           }
         }
 

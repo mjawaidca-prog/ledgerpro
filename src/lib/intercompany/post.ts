@@ -113,6 +113,7 @@ export async function postInterCompany(
       }
     }
 
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ledgerpro-intercompany-reference'))`;
     const reference = await nextReference(tx, 'IC');
 
     const zero = new Prisma.Decimal(0);
@@ -213,27 +214,35 @@ export async function postInterCompany(
         });
         if (!account) continue;
 
-        const netEffect = Number(line.debit) - Number(line.credit);
+        const netEffect = new Prisma.Decimal(line.debit).minus(line.credit);
         const balanceChange =
-          account.type === 'asset' || account.type === 'expense'
-            ? netEffect
-            : -netEffect;
-
-        await tx.chartOfAccount.update({
-          where: { id: account.id },
-          data: { balance: { increment: new Prisma.Decimal(balanceChange) } },
-        });
-
-        if (account.parentCode) {
-          await tx.chartOfAccount.updateMany({
-            where: { code: account.parentCode, companyId: cid },
-            data: { balance: { increment: new Prisma.Decimal(balanceChange) } },
+          account.type === 'asset' || account.type === 'expense' ? netEffect : netEffect.negated();
+        let current: typeof account | null = account;
+        const seen = new Set<string>();
+        while (current && !seen.has(current.id)) {
+          seen.add(current.id);
+          await tx.chartOfAccount.update({
+            where: { id: current.id },
+            data: { balance: { increment: balanceChange } },
           });
+          current = current.parentCode
+            ? await tx.chartOfAccount.findFirst({ where: { code: current.parentCode, companyId: cid } })
+            : null;
         }
       }
     }
 
-    // Audit log
+    // Audit log — both companies
+    await tx.auditLog.create({
+      data: {
+        companyId: targetCompanyId,
+        userId,
+        action: 'INTERCOMPANY_POST_MIRROR',
+        entityType: 'InterCompanyTransaction',
+        entityId: ic.id,
+        metadata: { reference, sourceCompanyId, targetCompanyId, kind, amount: mirrorAmount.toString() } as any,
+      },
+    });
     await tx.auditLog.create({
       data: {
         companyId: sourceCompanyId,

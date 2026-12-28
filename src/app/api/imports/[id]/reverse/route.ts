@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 /** POST /api/imports/[id]/reverse — reverse an import within its 24h window. */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   try {
-    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     await reverseImport({ companyId, importId: params.id, userId: userId ?? undefined });

@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
 // Save a new column mapping after a successful import.
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();
@@ -143,7 +143,7 @@ export async function POST(req: NextRequest) {
 // DELETE /api/column-mappings?id=...
 export async function DELETE(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req);
+    const { companyId, error } = await requireCompany(req, { roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const { searchParams } = new URL(req.url);

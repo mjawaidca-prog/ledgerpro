@@ -547,6 +547,7 @@ model Transaction {
   @@index([categoryId])
   @@index([importBatchId])
   @@index([financialAccountId, dedupeHash])
+  @@index([companyId, status, date])
 }
 
 enum TxStatus {
@@ -1328,6 +1329,7 @@ model JournalLine {
   creditForeign Decimal? @db.Decimal(14, 2)
 
   @@index([glAccountCode])
+  @@index([journalEntryId])
 }
 
 // ─── IMPORT BATCHES ────────────────────────────────────────

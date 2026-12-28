@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseStatementFile } from '@/lib/import-parser';
+import { requireCompany } from '@/lib/api-helpers';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
   try {
+    const { error } = await requireCompany(req, { roles: ['owner', 'admin', 'bookkeeper'] });
+    if (error) return error;
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
 
@@ -34,6 +37,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('POST /api/import/parse error:', error);
-    return NextResponse.json({ error: 'Failed to parse file: ' + (error.message || 'Unknown error') }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to parse file' }, { status: 500 });
   }
 }

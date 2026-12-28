@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
 import { db } from '@/lib/db';
 import type { Prisma } from '@prisma/client';
+import { timingSafeEqual } from 'node:crypto';
 
 /**
  * Get the authenticated user's companyId and userId.
@@ -13,37 +14,17 @@ export async function requireCompany(
   opts?: { roles?: string[]; requireOnboarding?: boolean }
 ) {
   let companyId: string | null = null;
-  let userId: string | undefined;
-
-  // Try header first (injected by middleware from cookie/session)
+  // userId ALWAYS from the authenticated session — never from a
+  // client-supplied x-user-id header (spoofable). companyId may be hinted
+  // by header/cookie (company switcher) but membership is verified below.
+  const session = await getServerSession();
+  const sessionUser = session?.user as any;
+  const userId: string | undefined = sessionUser?.id || undefined;
   const headerCompanyId = req.headers.get('x-company-id');
-  const headerUserId = req.headers.get('x-user-id');
   const cookieCompanyId = req.cookies.get('lp-active-company-id')?.value;
-
-  if (headerCompanyId && headerCompanyId !== 'undefined') {
-    companyId = headerCompanyId;
-  }
-  if (headerUserId && headerUserId !== 'undefined') {
-    userId = headerUserId;
-  }
-
-  if (!companyId && cookieCompanyId && cookieCompanyId !== 'undefined') {
-    // Fall back to the active-company cookie directly. This covers requests where
-    // middleware headers are not present yet but the browser already has the tenant selected.
-    companyId = cookieCompanyId;
-  }
-
-  // Resolve userId from the session whenever the header didn't provide one —
-  // independently of how companyId was resolved above. companyId can come back
-  // from the cookie fallback even when middleware didn't inject x-user-id, and
-  // userId must not be left undefined in that case (routes that require it, like
-  // role checks or audit logging, would silently misbehave).
-  if (!companyId || !userId) {
-    const session = await getServerSession();
-    const user = session?.user as any;
-    if (!companyId) companyId = user?.activeCompanyId || user?.companyId || null;
-    if (!userId) userId = user?.id || undefined;
-  }
+  if (headerCompanyId && headerCompanyId !== 'undefined') companyId = headerCompanyId;
+  if (!companyId && cookieCompanyId && cookieCompanyId !== 'undefined') companyId = cookieCompanyId;
+  if (!companyId) companyId = sessionUser?.activeCompanyId || sessionUser?.companyId || null;
 
   if (!companyId || !userId) {
     return {
@@ -121,16 +102,8 @@ export async function requireCompanies(
 ): Promise<{ userId: string | null; error: NextResponse | null }> {
   const ids = [...new Set(companyIds.filter((id) => id && id !== 'undefined'))];
 
-  let userId: string | undefined;
-  const headerUserId = req.headers.get('x-user-id');
-  if (headerUserId && headerUserId !== 'undefined') {
-    userId = headerUserId;
-  }
-  if (!userId) {
-    const session = await getServerSession();
-    const user = session?.user as any;
-    userId = user?.id || undefined;
-  }
+  const session = await getServerSession();
+  const userId: string | undefined = (session?.user as any)?.id || undefined;
   if (!userId) {
     return {
       userId: null,
@@ -270,4 +243,14 @@ export async function closedPeriodGuard(
   }
 
   return null;
+}
+
+/** Constant-time CRON_SECRET bearer check for Vercel cron routes. */
+export function verifyCronSecret(req: NextRequest): boolean {
+  const expected = process.env.CRON_SECRET;
+  if (!expected) return false;
+  const provided = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }

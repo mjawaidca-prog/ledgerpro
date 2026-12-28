@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 // POST /api/send — send an invoice via email
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, userId, error } = await requireCompany(req);
+    const { companyId, userId, error } = await requireCompany(req, { roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();

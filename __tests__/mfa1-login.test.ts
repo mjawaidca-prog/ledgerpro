@@ -12,7 +12,9 @@ jest.mock('@/lib/db', () => ({
   db: {
     user: {
       findUnique: (...a: unknown[]) => mockUserFindUnique(...a),
+      findFirst: (...a: unknown[]) => mockUserFindUnique(...a),
       update: (...a: unknown[]) => mockUserUpdate(...a),
+      updateMany: async (...a: unknown[]) => { await mockUserUpdate(...a); return { count: 1 }; },
     },
   },
 }));

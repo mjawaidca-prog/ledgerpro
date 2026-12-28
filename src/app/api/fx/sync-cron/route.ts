@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyCronSecret } from '@/lib/api-helpers';
 import { runFeedSyncAll } from '@/lib/fx/feed';
 
 export const dynamic = 'force-dynamic';
@@ -8,10 +9,7 @@ export const dynamic = 'force-dynamic';
  * rate source is the Bank of Canada feed. Guarded by CRON_SECRET.
  */
 export async function GET(req: NextRequest) {
-  const secret = req.headers.get('authorization')?.replace('Bearer ', '');
-  const expected = process.env.CRON_SECRET;
-
-  if (!expected || secret !== expected) {
+  if (!verifyCronSecret(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

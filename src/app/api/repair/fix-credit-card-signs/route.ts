@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { requireCompany } from '@/lib/api-helpers';
+import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req);
+    const { companyId, error } = await requireCompany(req, { roles: ['owner', 'admin'] });
     if (error) return error;
 
     // Cutoff: July 1, 2026 — date the signMultiplier was removed (BUG-1 fix batch)
@@ -134,7 +134,7 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, userId, error } = await requireCompany(req);
+    const { companyId, userId, error } = await requireCompany(req, { roles: ['owner', 'admin'] });
     if (error) return error;
 
     const body = await req.json();
@@ -147,10 +147,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    return await db.$transaction(async (dbtx) => {
     const fixCutoff = new Date('2026-07-01T00:00:00.000Z');
 
     // Find credit card accounts
-    const ccAccounts = await db.financialAccount.findMany({
+    const ccAccounts = await dbtx.financialAccount.findMany({
       where: { companyId, kind: 'creditcard', isActive: true },
       select: { id: true, name: true, glAccountCode: true },
     });
@@ -170,7 +171,7 @@ export async function POST(req: NextRequest) {
       batchWhere.id = { in: batchIds };
     }
 
-    const oldBatches = await db.importBatch.findMany({
+    const oldBatches = await dbtx.importBatch.findMany({
       where: batchWhere,
       select: { id: true, financialAccountId: true },
     });
@@ -186,12 +187,12 @@ export async function POST(req: NextRequest) {
 
     for (const batch of oldBatches) {
       // Only fix non-posted transactions — reconciled/voided need manual review
-      const txns = await db.transaction.findMany({
+      const txns = await dbtx.transaction.findMany({
         where: {
           importBatchId: batch.id,
           status: { notIn: ['reconciled', 'voided'] },
         },
-        select: { id: true, amount: true },
+        select: { id: true, amount: true, date: true },
       });
 
       const account = ccAccounts.find((a) => a.id === batch.financialAccountId);
@@ -203,11 +204,13 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
+        const guardError = await closedPeriodGuard(companyId!, tx.date);
+        if (guardError) throw Object.assign(new Error('closed_period'), { response: guardError });
         const newAmount = -oldAmount;
         const diff = newAmount - oldAmount; // e.g. -100 → +100, diff = +200
 
         // Flip the transaction amount
-        await db.transaction.update({
+        await dbtx.transaction.update({
           where: { id: tx.id },
           data: { amount: newAmount },
         });
@@ -225,18 +228,19 @@ export async function POST(req: NextRequest) {
 
     // Apply financial account balance adjustments
     for (const [glCode, adj] of Object.entries(balanceAdjustments)) {
-      await db.financialAccount.updateMany({
+      await dbtx.financialAccount.updateMany({
         where: { glAccountCode: glCode, companyId },
         data: { currentBalance: { increment: adj } },
       });
 
       // Also update the linked COA account
-      await db.chartOfAccount.updateMany({
+      await dbtx.chartOfAccount.updateMany({
         where: { code: glCode, companyId },
         data: { balance: { increment: adj } },
       });
     }
 
+    await auditLog(companyId!, userId ?? undefined, 'REPAIR_CREDIT_CARD_SIGNS', 'Transaction', undefined, undefined, { fixedCount, skippedCount });
     return NextResponse.json({
       data: {
         message: `Fixed ${fixedCount} credit card transactions across ${oldBatches.length} import batches. Skipped ${skippedCount} zero-amount transactions.`,
@@ -250,7 +254,9 @@ export async function POST(req: NextRequest) {
           'Transactions with status "reconciled" or "voided" were skipped — review these manually. Their journal entries may also need correction.',
       },
     });
-  } catch (error) {
+    });
+  } catch (error: any) {
+    if (error?.response) return error.response;
     console.error('POST /api/repair/fix-credit-card-signs error:', error);
     return NextResponse.json({ error: 'Failed to fix credit card transactions' }, { status: 500 });
   }

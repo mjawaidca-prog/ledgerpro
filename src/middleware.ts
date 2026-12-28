@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 
 const PUBLIC_MARKETING_PATHS = ['/', '/home', '/features', '/guides', '/pricing', '/faq', '/about', '/privacy', '/terms', '/intercompany-accounting'];
 
-function isPublicPath(pathname: string) {
+export function isPublicPath(pathname: string) {
   return (
     pathname === '/login' ||
     pathname === '/register' ||
@@ -28,6 +28,11 @@ function isPublicPath(pathname: string) {
     pathname === '/api/stripe/webhook' ||
     // Cron performs its own CRON_SECRET check; it has no dashboard cookie.
     pathname === '/api/plaid/sync-cron' ||
+    pathname === '/api/fx/sync-cron' ||
+    pathname === '/api/import-reminders/check' ||
+    // Combo provision authenticates with the shared x-combo-secret header
+    // (Nexvar Pay server-to-server) — no dashboard session.
+    pathname === '/api/combo/provision' ||
     pathname === '/api/webhooks/deliver-cron' ||
     // "Add from phone": the capture page and its upload endpoint
     // authenticate with the short-lived link token (upload-only, one
@@ -70,12 +75,26 @@ export default withAuth(
     const token = req.nextauth.token;
 
     if (isPublicPath(pathname)) {
+      if (pathname.startsWith('/api/')) {
+        const requestHeaders = new Headers(req.headers);
+      // Never trust client-supplied tenant headers — strip, then re-inject
+      // only from the authenticated token / active-company cookie.
+      requestHeaders.delete('x-company-id');
+      requestHeaders.delete('x-user-id');
+        requestHeaders.delete('x-company-id');
+        requestHeaders.delete('x-user-id');
+        return NextResponse.next({ request: { headers: requestHeaders } });
+      }
       return NextResponse.next();
     }
 
     // API routes: inject companyId + userId headers for tenant isolation
     if (pathname.startsWith('/api/')) {
       const requestHeaders = new Headers(req.headers);
+      // Never trust client-supplied tenant headers — strip, then re-inject
+      // only from the authenticated token / active-company cookie.
+      requestHeaders.delete('x-company-id');
+      requestHeaders.delete('x-user-id');
 
       // Priority 1: cookie (set by company switch)
       const cookieCompanyId = req.cookies.get('lp-active-company-id')?.value;

@@ -13,6 +13,12 @@
     },
     "src/app/api/fx/sync-cron/route.ts": {
       "maxDuration": 60
+    },
+    "src/app/api/plaid/sync-cron/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/webhooks/deliver-cron/route.ts": {
+      "maxDuration": 60
     }
   },
   "crons": [

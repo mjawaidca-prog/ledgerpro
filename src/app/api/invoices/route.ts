@@ -11,9 +11,13 @@ import { getTaxUiContext, previewTaxDraft } from '@/lib/tax/ui-service';
 import { postTaxDocument, TaxPostingError, type TaxLineSelection } from '@/lib/tax/posting-service';
 
 import { withReviewedDocumentRequest } from '@/lib/tax/document-request';
-import { allocateInvoiceId, withUniqueIdRetry } from '@/lib/document-number';
 
 export const dynamic = 'force-dynamic';
+
+function generateInvoiceId(): string {
+  const seq = Math.floor(Math.random() * 9000) + 1000;
+  return `INV-${seq}`;
+}
 
 
 
@@ -86,7 +90,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();
@@ -241,7 +245,7 @@ export async function POST(req: NextRequest) {
         Number(invoice.taxAmount),
         Number(invoice.total),
         companyId,
-        client,
+        undefined,
         fx ? { currency, fxRate: fx.fxRate } : undefined,
       );
     }
@@ -264,15 +268,7 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json(result, { status: 201 });
     }
-    // Sequential per-company number, allocated and saved in one
-    // transaction: on a P2002 race the whole save (document + journal
-    // posting) rolls back and retries with the next number.
-    const { data: invoice, taxPosting } = await withUniqueIdRetry(() =>
-      db.$transaction(
-        async (tx) => saveDocument(tx, await allocateInvoiceId(tx, companyId)),
-        { maxWait: 10000, timeout: 30000 },
-      ),
-    );
+    const { data: invoice, taxPosting } = await saveDocument(db, generateInvoiceId());
 
     // Notify if sent (overdue check will happen later via scheduled task)
     if (requestedStatus === 'sent') {

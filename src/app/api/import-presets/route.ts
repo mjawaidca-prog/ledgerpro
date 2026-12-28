@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
 /** POST /api/import-presets — save a mapping as a company preset. */
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();
