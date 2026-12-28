@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { toDollars } from '@/lib/loans/engine';
 import { postBookDepreciation, previewBookDepreciation } from '@/lib/cca/server';
@@ -86,6 +87,6 @@ export async function POST(req: NextRequest) {
     const message = error instanceof Error ? error.message : 'Failed to post book depreciation';
     const status = /already posted|no book depreciation/i.test(message) ? 409 : 500;
     if (status === 500) console.error('POST /api/fixed-assets/depreciation error:', error);
-    return NextResponse.json({ error: message }, { status });
+    return status === 500 ? safeErrorResponse(error, 'Failed to post book depreciation') : NextResponse.json({ error: message }, { status });
   }
 }

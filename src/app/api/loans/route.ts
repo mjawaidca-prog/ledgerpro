@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { z } from 'zod';
@@ -227,9 +228,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { ...loanJson(full!), paymentCount: full!.payments.length } }, { status: 201 });
   } catch (error) {
     console.error('POST /api/loans error:', error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to create loan' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to create loan');
   }
 }

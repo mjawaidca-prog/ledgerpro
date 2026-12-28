@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
@@ -98,7 +99,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: entry, mirrorSuggestion }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/journal error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to post journal entry' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to post journal entry');
   }
 }
 
@@ -245,6 +246,6 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ data: { deleted } });
   } catch (error: any) {
     console.error('DELETE /api/journal error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to delete' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to delete');
   }
 }

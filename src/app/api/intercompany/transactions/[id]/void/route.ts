@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { voidInterCompany } from '@/lib/intercompany/void';
 export const dynamic = 'force-dynamic';
@@ -28,9 +29,6 @@ export async function POST(
     return NextResponse.json({ data: result });
   } catch (error: any) {
     console.error('POST /api/intercompany/transactions/[id]/void error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to void inter-company transaction' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to void inter-company transaction');
   }
 }

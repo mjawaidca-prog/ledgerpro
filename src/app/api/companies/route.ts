@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { getServerSession } from '@/lib/auth';
@@ -97,7 +98,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { companyId: company.id, companyName: company.name } }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/companies error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to create company' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to create company');
   }
 }
 

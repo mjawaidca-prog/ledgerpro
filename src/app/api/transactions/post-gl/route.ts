@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 import { postTransactionToLedger } from '@/lib/journal';
@@ -143,6 +144,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('POST /api/transactions/post-gl error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to post to GL' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to post to GL');
   }
 }

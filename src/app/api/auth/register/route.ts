@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { hash } from 'bcryptjs';
 import { z } from 'zod';
@@ -67,9 +68,6 @@ export async function POST(req: NextRequest) {
     }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/auth/register error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Registration failed' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Registration failed');
   }
 }

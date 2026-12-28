@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard, accountLockedGuard } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 
@@ -53,6 +54,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { categorized: result.count, skipped: ids.length - result.count } });
   } catch (err: any) {
     console.error('POST /api/bank-transactions/bulk-categorize error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to bulk-categorize' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to bulk-categorize');
   }
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import {
   createRelatedPartyLink,
@@ -17,10 +18,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ data: links });
   } catch (error: any) {
     console.error('GET /api/related-parties error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to fetch related parties' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to fetch related parties');
   }
 }
 
@@ -73,9 +71,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: link }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/related-parties error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to create related-party link' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to create related-party link');
   }
 }

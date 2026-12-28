@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard, accountLockedGuard } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { allocation } from '@/lib/banking/splits';
@@ -68,6 +69,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   } catch (err: any) {
     console.error('POST /api/bank-transactions/[id]/split error:', err);
     if (isFiledPeriodLockedError(err)) return NextResponse.json({ error: err.message, code: 'filed_period_locked' }, { status: 409 });
-    return NextResponse.json({ error: err.message || 'Failed to split' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to split');
   }
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
 import { parseTrialBalanceCSV } from '@/lib/trial-balance-import';
@@ -64,6 +65,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('POST /api/import/trial-balance/parse error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to parse trial balance' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to parse trial balance');
   }
 }

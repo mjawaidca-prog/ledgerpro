@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { getReceipt, updateReceiptSuggestion } from '@/lib/receipts/service';
@@ -15,7 +16,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ data: receipt });
   } catch (err: any) {
     console.error('GET /api/receipts/[id] error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to load receipt' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to load receipt');
   }
 }
 
@@ -44,7 +45,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ data: receipt });
   } catch (err: any) {
     console.error('PATCH /api/receipts/[id] error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to update receipt' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to update receipt');
   }
 }
 
@@ -74,6 +75,6 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     return NextResponse.json({ data: { deleted: true } });
   } catch (err: any) {
     console.error('DELETE /api/receipts/[id] error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to delete receipt' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to delete receipt');
   }
 }

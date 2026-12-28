@@ -81,6 +81,15 @@ export function verifyTotp(
   return null;
 }
 
+export function totpStep(nowMs = Date.now()): number {
+  return Math.floor(nowMs / 1000 / TOTP_STEP_SECONDS);
+}
+/** Absolute step a valid code belongs to, or null. Replay check: step must exceed last used. */
+export function verifyTotpStep(secret: string, code: string, nowMs = Date.now()): number | null {
+  const delta = verifyTotp(secret, code, nowMs);
+  return delta === null ? null : totpStep(nowMs) + delta;
+}
+
 /** otpauth:// URI for authenticator-app QR codes. */
 export function otpauthUri(secret: string, accountEmail: string, issuer = 'LedgerPro'): string {
   return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(accountEmail)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_STEP_SECONDS}`;

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany } from '@/lib/api-helpers';
 import { getLoanStatementImage } from '@/lib/loans/statement-service';
 
@@ -28,6 +29,6 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     });
   } catch (err: any) {
     console.error('GET /api/loans/statements/[id]/image error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to load statement image' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to load statement image');
   }
 }

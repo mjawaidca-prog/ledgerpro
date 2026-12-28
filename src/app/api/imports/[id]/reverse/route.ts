@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { reverseImport } from '@/lib/banking/import-service';
 
@@ -19,6 +20,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     if (err.message?.includes('posted') || err.message?.includes('24-hour') || err.message?.includes('already been reversed')) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
-    return NextResponse.json({ error: err.message || 'Failed to reverse the import' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to reverse the import');
   }
 }

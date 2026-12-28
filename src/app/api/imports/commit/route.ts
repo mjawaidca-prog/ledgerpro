@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { normalizeRows, commitImport, type RawRow } from '@/lib/banking/import-service';
@@ -107,6 +108,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: result }, { status: 201 });
   } catch (err: any) {
     console.error('POST /api/imports/commit error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to import' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to import');
   }
 }

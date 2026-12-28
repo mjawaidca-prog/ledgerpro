@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard, accountLockedGuard } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { resolveRate } from '@/lib/fx/rate';
@@ -141,6 +142,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ data: { entries, matchedDocs: docs } }, { status: 201 });
   } catch (err: any) {
     console.error('POST /api/bank-transactions/[id]/match error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to match' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to match');
   }
 }

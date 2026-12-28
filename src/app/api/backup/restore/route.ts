@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { restoreCompanyBundle, BACKUP_FORMAT_VERSION } from '@/lib/backup';
 export const dynamic = 'force-dynamic';
@@ -33,6 +34,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { companyId: restored.id, name: restored.name } }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/backup/restore error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to restore backup' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to restore backup');
   }
 }

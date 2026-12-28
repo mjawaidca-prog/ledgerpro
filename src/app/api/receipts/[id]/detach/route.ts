@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { detachReceipt } from '@/lib/receipts/service';
 
@@ -17,6 +18,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ data: receipt });
   } catch (err: any) {
     console.error('POST /api/receipts/[id]/detach error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to detach receipt' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to detach receipt');
   }
 }

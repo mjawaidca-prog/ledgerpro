@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { exportCompanyBundle } from '@/lib/backup';
 export const dynamic = 'force-dynamic';
@@ -23,6 +24,6 @@ export async function GET(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('GET /api/backup/export error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to export backup' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to export backup');
   }
 }

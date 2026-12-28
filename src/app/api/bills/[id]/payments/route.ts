@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard } from '@/lib/api-helpers';
 import { emitWebhookEvent } from '@/lib/webhooks';
 import { db } from '@/lib/db';
@@ -89,7 +90,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     if (err.message?.includes('already fully paid')) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
-    return NextResponse.json({ error: err.message || 'Failed to record payment' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to record payment');
   }
 }
 

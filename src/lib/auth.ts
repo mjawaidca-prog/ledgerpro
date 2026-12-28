@@ -3,7 +3,8 @@ import { PrismaAdapter } from '@auth/prisma-adapter';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { db } from '@/lib/db';
 import { compare } from 'bcryptjs';
-import { verifyTotp } from '@/lib/mfa/totp';
+import { verifyTotpStep } from '@/lib/mfa/totp';
+import { clearFailures, isLocked, isRateLimited, nextLockout, rateLimitKey, recordFailure } from '@/lib/auth-rate-limit';
 import { decryptTotpSecret } from '@/lib/mfa/secret-crypto';
 import { consumeBackupCode } from '@/lib/mfa/backup-codes';
 
@@ -56,10 +57,14 @@ export const authOptions: NextAuthOptions = {
         password: { label: 'Password', type: 'password' },
         code: { label: 'Authentication code (MFA)', type: 'text' },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!credentials?.email || !credentials?.password) {
           throw new Error('Email and password are required');
         }
+
+        const ip = (req?.headers as any)?.['x-forwarded-for']?.split(',')[0]?.trim() || null;
+        const rlKey = rateLimitKey(credentials.email, ip);
+        if (isRateLimited(rlKey)) throw new Error('Too many failed attempts. Try again later.');
 
         const user = await db.user.findFirst({
           where: { email: { equals: credentials.email.trim().toLowerCase(), mode: 'insensitive' } },
@@ -71,11 +76,18 @@ export const authOptions: NextAuthOptions = {
         });
 
         if (!user || !user.passwordHash) {
+          recordFailure(rlKey);
           throw new Error('Invalid email or password');
+        }
+        if (isLocked((user as any).loginLockedUntil)) {
+          throw new Error('Too many failed attempts. Try again later.');
         }
 
         const isValid = await compare(credentials.password, user.passwordHash);
         if (!isValid) {
+          recordFailure(rlKey);
+          const count = ((user as any).loginFailedCount ?? 0) + 1;
+          await Promise.resolve(db.user.update({ where: { id: user.id }, data: { loginFailedCount: count, loginLockedUntil: nextLockout(count).lockedUntil } as any })).catch(() => {});
           throw new Error('Invalid email or password');
         }
 
@@ -92,18 +104,34 @@ export const authOptions: NextAuthOptions = {
             // after a correct password.
             throw new Error('MFA_REQUIRED');
           }
+          if (isLocked((user as any).mfaLockedUntil)) throw new Error('Too many failed attempts. Try again later.');
           let authorized: boolean;
           let remainingHashes = user.mfaBackupCodes;
+          let totpStepUsed: number | null = null;
           if (/^\d{6}$/.test(code)) {
             if (!user.mfaSecretEncrypted) throw new Error('MFA data is missing. Contact support.');
-            authorized = verifyTotp(decryptTotpSecret(user.mfaSecretEncrypted), code) !== null;
+            totpStepUsed = verifyTotpStep(decryptTotpSecret(user.mfaSecretEncrypted), code);
+            // Replay prevention: a step at/below the last accepted step is dead,
+            // even inside the ±1 tolerance window.
+            authorized = totpStepUsed !== null && totpStepUsed > (((user as any).mfaLastUsedStep as number | null) ?? -1);
           } else {
             const consumed = consumeBackupCode(user.mfaBackupCodes, code);
             authorized = consumed.valid;
             remainingHashes = consumed.remainingHashes;
           }
           if (!authorized) {
+            recordFailure(rlKey);
+            const count = ((user as any).mfaFailedCount ?? 0) + 1;
+            await Promise.resolve(db.user.update({ where: { id: user.id }, data: { mfaFailedCount: count, mfaLockedUntil: nextLockout(count).lockedUntil } as any })).catch(() => {});
             throw new Error('Invalid authentication code');
+          }
+          if (totpStepUsed !== null) {
+            // Atomic claim of this step: concurrent replay loses.
+            const claimed = await db.user.updateMany({
+              where: { id: user.id, OR: [{ mfaLastUsedStep: null }, { mfaLastUsedStep: { lt: totpStepUsed } }] } as any,
+              data: { mfaLastUsedStep: totpStepUsed } as any,
+            });
+            if (claimed.count !== 1) throw new Error('Invalid authentication code');
           }
           if (remainingHashes.length !== user.mfaBackupCodes.length) {
             // Atomic consume: only succeeds if the stored array is still
@@ -116,6 +144,9 @@ export const authOptions: NextAuthOptions = {
             if (consumed.count !== 1) throw new Error('Invalid authentication code');
           }
         }
+
+        clearFailures(rlKey);
+        await Promise.resolve(db.user.update({ where: { id: user.id }, data: { loginFailedCount: 0, loginLockedUntil: null, mfaFailedCount: 0, mfaLockedUntil: null } as any })).catch(() => {});
 
         // Get first company (or null if no memberships)
         const primaryMembership = user.memberships[0] || null;

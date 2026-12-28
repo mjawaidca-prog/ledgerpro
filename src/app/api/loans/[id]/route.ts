@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { z } from 'zod';
@@ -213,10 +214,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ data: loanJson(updated) });
   } catch (error) {
     console.error('PATCH /api/loans/[id] error:', error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to update loan' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to update loan');
   }
 }
 

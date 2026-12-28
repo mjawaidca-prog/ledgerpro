@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 import { postJournalEntry } from '@/lib/journal';
@@ -98,6 +99,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { journalEntryId: result.entry.id, accountsCreated: result.created } }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/import/trial-balance/confirm error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to import trial balance' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to import trial balance');
   }
 }

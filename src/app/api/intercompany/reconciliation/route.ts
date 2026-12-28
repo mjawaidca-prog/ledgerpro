@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany } from '@/lib/api-helpers';
 import { reconcile, findUnmatchedLegacy } from '@/lib/intercompany/reconcile';
 export const dynamic = 'force-dynamic';
@@ -30,9 +31,6 @@ export async function GET(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('GET /api/intercompany/reconciliation error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to reconcile' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to reconcile');
   }
 }

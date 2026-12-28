@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { resolveRate } from '@/lib/fx/rate';
@@ -152,6 +153,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: result.reval }, { status: 201 });
   } catch (err: any) {
     console.error('POST /api/fx/revaluation error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to post revaluation' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to post revaluation');
   }
 }
