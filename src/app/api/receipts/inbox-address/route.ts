@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
     const inbox = await rotateInboxAddress(companyId!);
     await auditLog(companyId!, userId!, 'receipt.inbox_rotate', 'company', companyId!, {} as any);

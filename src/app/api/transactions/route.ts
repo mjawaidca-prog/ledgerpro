@@ -77,7 +77,7 @@ export async function GET(req: NextRequest) {
 // DELETE — bulk delete transactions by account, import batch, or specific IDs
 export async function DELETE(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const { searchParams } = new URL(req.url);

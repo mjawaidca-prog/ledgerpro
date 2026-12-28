@@ -32,16 +32,17 @@ export async function getGLActivity(
   const entryDate: any = { lte: range.to };
   if (range.from) entryDate.gte = range.from;
 
-  const lines = await db.journalLine.findMany({
+  const grouped = await db.journalLine.groupBy({
+    by: ['glAccountCode'],
     where: { journalEntry: { companyId, entryDate } },
-    select: { glAccountCode: true, debit: true, credit: true },
+    _sum: { debit: true, credit: true },
   });
-
   const activity: Record<string, AccountActivity> = {};
-  for (const line of lines) {
-    if (!activity[line.glAccountCode]) activity[line.glAccountCode] = { debits: 0, credits: 0 };
-    activity[line.glAccountCode].debits += Number(line.debit);
-    activity[line.glAccountCode].credits += Number(line.credit);
+  for (const row of grouped) {
+    activity[row.glAccountCode] = {
+      debits: Number(row._sum.debit ?? 0),
+      credits: Number(row._sum.credit ?? 0),
+    };
   }
   return activity;
 }

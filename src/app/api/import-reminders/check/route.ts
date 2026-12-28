@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyCronSecret } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { createNotification } from '@/lib/notifications';
 
@@ -10,9 +11,7 @@ export const dynamic = 'force-dynamic';
  * reminders as in-app notifications and advances nextRunAt.
  */
 export async function GET(req: NextRequest) {
-  const secret = req.headers.get('authorization')?.replace('Bearer ', '');
-  const expected = process.env.CRON_SECRET;
-  if (!expected || secret !== expected) {
+  if (!verifyCronSecret(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

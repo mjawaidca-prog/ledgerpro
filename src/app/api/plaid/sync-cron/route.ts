@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyCronSecret } from '@/lib/api-helpers';
 import { runDueSyncs } from '@/lib/bank-feed/sync';
 export const dynamic = 'force-dynamic';
 
@@ -6,9 +7,7 @@ export const dynamic = 'force-dynamic';
 // trigger, this catches connections whose webhook was missed. Guarded by
 // CRON_SECRET like the other cron routes.
 export async function GET(req: NextRequest) {
-  const secret = req.headers.get('authorization')?.replace('Bearer ', '');
-  const expected = process.env.CRON_SECRET;
-  if (!expected || secret !== expected) {
+  if (!verifyCronSecret(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

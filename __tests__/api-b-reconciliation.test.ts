@@ -41,7 +41,16 @@ const mockInvoiceFindMany = jest.fn();
 
 jest.mock('@/lib/db', () => ({
   db: {
-    journalLine: { findMany: (...args: unknown[]) => mockJournalFindMany(...args) },
+    journalLine: { findMany: (...args: unknown[]) => mockJournalFindMany(...args), groupBy: async (...args: unknown[]) => {
+        const lines = await mockJournalFindMany(...args);
+        const map = new Map<string, { glAccountCode: string; _sum: { debit: number; credit: number } }>();
+        for (const l of lines as any[]) {
+          const row = map.get(l.glAccountCode) ?? { glAccountCode: l.glAccountCode, _sum: { debit: 0, credit: 0 } };
+          row._sum.debit += Number(l.debit); row._sum.credit += Number(l.credit);
+          map.set(l.glAccountCode, row);
+        }
+        return [...map.values()];
+      } },
     chartOfAccount: { findMany: (...args: unknown[]) => mockCoaFindMany(...args) },
     company: { findUnique: (...args: unknown[]) => mockCompanyFindUnique(...args), findUniqueOrThrow: (...args: unknown[]) => mockCompanyFindUnique(...args) },
     invoice: { findMany: (...args: unknown[]) => mockInvoiceFindMany(...args) },

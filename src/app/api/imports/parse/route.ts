@@ -17,7 +17,7 @@ const MAX_BYTES = 10 * 1024 * 1024;
  */
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req);
+    const { companyId, error } = await requireCompany(req, { roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const form = await req.formData();

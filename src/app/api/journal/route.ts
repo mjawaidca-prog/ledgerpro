@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
-import { requireCompany, closedPeriodGuard } from '@/lib/api-helpers';
+import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 import { emitWebhookEvent } from '@/lib/webhooks';
 import { postJournalEntry } from '@/lib/journal';
 import { suggestMirror } from '@/lib/intercompany/detect';
@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();
@@ -108,8 +108,8 @@ export async function GET(req: NextRequest) {
     if (error) return error;
 
     const { searchParams } = new URL(req.url);
-    const page = parseInt(searchParams.get('page') ?? '1');
-    const limit = parseInt(searchParams.get('limit') ?? '20');
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1') || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') ?? '20') || 20));
 
     const [entries, total] = await Promise.all([
       db.journalEntry.findMany({
@@ -146,7 +146,7 @@ export async function GET(req: NextRequest) {
 // /api/journal/[id] and is unchanged.
 export async function DELETE(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true, roles: ['owner', 'admin'] });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true, roles: ['owner', 'admin'] });
     if (error) return error;
 
     const { searchParams } = new URL(req.url);
@@ -186,6 +186,11 @@ export async function DELETE(req: NextRequest) {
       }
     }
 
+    for (const entry of entries) {
+      const guardError = await closedPeriodGuard(companyId!, entry.entryDate);
+      if (guardError) return guardError;
+    }
+
     // Guard: reject bulk deletion of inter-company linked entries
     const linkedEntries = entries.filter((e) => e.interCompanyId != null);
     if (linkedEntries.length > 0) {
@@ -203,42 +208,41 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ data: { deleted: 0 } });
     }
 
-    // Reverse COA balances and unlink transactions
-    for (const entry of entries) {
-      for (const line of entry.lines) {
-        const acct = await db.chartOfAccount.findFirst({
-          where: { code: line.glAccountCode, companyId },
-        });
-        if (!acct) continue;
-        const net = Number(line.debit) - Number(line.credit);
-        const balanceChange = (acct.type === 'asset' || acct.type === 'expense') ? -net : net;
-        await db.chartOfAccount.update({
-          where: { id: acct.id },
-          data: { balance: { increment: new Prisma.Decimal(balanceChange) } },
-        });
-        if (acct.parentCode) {
-          await db.chartOfAccount.updateMany({
-            where: { code: acct.parentCode, companyId },
-            data: { balance: { increment: new Prisma.Decimal(balanceChange) } },
+    const deleted = await db.$transaction(async (tx) => {
+      for (const entry of entries) {
+        for (const line of entry.lines) {
+          const acct = await tx.chartOfAccount.findFirst({ where: { code: line.glAccountCode, companyId } });
+          if (!acct) continue;
+          const net = new Prisma.Decimal(line.debit).minus(line.credit);
+          const balanceChange = acct.type === 'asset' || acct.type === 'expense' ? net.negated() : net;
+          // Walk the full parent chain with a cycle guard.
+          let current: typeof acct | null = acct;
+          const seen = new Set<string>();
+          while (current && !seen.has(current.id)) {
+            seen.add(current.id);
+            await tx.chartOfAccount.update({
+              where: { id: current.id },
+              data: { balance: { increment: balanceChange } },
+            });
+            current = current.parentCode
+              ? await tx.chartOfAccount.findFirst({ where: { code: current.parentCode, companyId } })
+              : null;
+          }
+        }
+        if (entry.sourceType === 'payment' && entry.sourceId) {
+          await tx.transaction.updateMany({
+            where: { id: entry.sourceId, companyId },
+            data: { status: 'categorized', matchRef: null },
           });
         }
+        await tx.journalLine.deleteMany({ where: { journalEntryId: entry.id } });
       }
+      const result = await tx.journalEntry.deleteMany({ where });
+      return result.count;
+    });
+    await auditLog(companyId!, userId ?? undefined, 'JOURNAL_BULK_DELETE', 'JournalEntry', undefined, undefined, { deleted, entryIds: entries.map((e) => e.id) });
 
-      // Unlink auto-generated entries from transactions
-      if (entry.sourceType === 'payment' && entry.sourceId) {
-        await db.transaction.updateMany({
-          where: { id: entry.sourceId, companyId },
-          data: { status: 'categorized', matchRef: null },
-        });
-      }
-
-      await db.journalLine.deleteMany({ where: { journalEntryId: entry.id } });
-    }
-
-    // Delete all matching entries
-    const result = await db.journalEntry.deleteMany({ where });
-
-    return NextResponse.json({ data: { deleted: result.count } });
+    return NextResponse.json({ data: { deleted } });
   } catch (error: any) {
     console.error('DELETE /api/journal error:', error);
     return NextResponse.json({ error: error.message || 'Failed to delete' }, { status: 500 });

@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { companyId, error } = await requireCompany(req);
+    const { companyId, error } = await requireCompany(req, { roles: ['owner', 'admin'] });
     if (error) return error;
 
     const body = await req.json();

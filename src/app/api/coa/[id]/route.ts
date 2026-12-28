@@ -18,7 +18,7 @@ const VALID_SUBTYPES = [
 // already posted to it.
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   try {
-    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const existing = await db.chartOfAccount.findUnique({ where: { id: params.id, companyId } });
