@@ -1,15 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { AppShell } from '@/components/shell/AppShell';
 import { Alert } from '@/components/ui/Alert';
 import { cn } from '@/lib/cn';
-import { ArrowLeft, Loader2, Check, Upload, ArrowRight } from 'lucide-react';
+import { ArrowLeft, Loader2, Check, Upload, ArrowRight, Download } from 'lucide-react';
 import { N, SIGNED } from '@/lib/fx-format';
 import { fetchWithTenantHeaders, resolveTenantHeaders } from '@/lib/tenant-client';
 import { mergeParsedStatements, MAX_IMPORT_FILES, type ParsedStatement } from '@/lib/banking/merge-imports';
+import { buildStatementCsv, statementCsvFileName, type StatementCsvResult } from '@/lib/banking/statement-csv';
 
 type Step = 1 | 2 | 3;
 
@@ -249,6 +250,33 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
     }
   };
 
+  // PDF → CSV: normalized preview from the confirmed mapping. Recomputed
+  // live as the user fixes columns, so what they see is what downloads.
+  const csvPreview: { result: StatementCsvResult } | { error: string } | null = useMemo(() => {
+    if (!parseData || step !== 2) return null;
+    try {
+      return { result: buildStatementCsv({ rows: parseData.rows, map, dateFormat, amountMode }) };
+    } catch (e: any) {
+      return { error: e.message };
+    }
+  }, [parseData, step, map, dateFormat, amountMode]);
+
+  const downloadCsv = () => {
+    if (!parseData || !csvPreview || 'error' in csvPreview) {
+      setError(csvPreview && 'error' in csvPreview ? csvPreview.error : 'Read a statement first, then download the CSV.');
+      return;
+    }
+    const blob = new Blob([csvPreview.result.csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = statementCsvFileName(parseData.fileNames ?? [parseData.fileName]);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const stepper = (
     <div className="flex items-center gap-2 mb-6">
       {(['File & preset', 'Map columns', 'Duplicates'] as const).map((label, i) => {
@@ -334,7 +362,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
                   {['.csv', '.ofx', '.qfx'].map((ext) => (
                     <span key={ext} className="px-2 py-0.5 rounded-full bg-[var(--success-soft)] border border-[var(--success-soft-border)] font-mono text-[10.5px] text-[var(--success)]">{ext}</span>
                   ))}
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--surface-2)] border border-[var(--border)] font-mono text-[10.5px] text-[var(--text-faint)]">.pdf</span>
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--success-soft)] border border-[var(--success-soft-border)] font-mono text-[10.5px] text-[var(--success)]">.pdf → .csv</span>
                 </div>
               </label>
               <input
@@ -349,6 +377,7 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
                 }}
               />
               <div className="text-xs text-[var(--text-muted)] mt-2">
+                Only have a PDF? Read it here, check the preview, then <strong>download it as a CSV</strong> — or import it directly, no conversion needed.
                 Text-based PDF statements are supported. Scanned, image-only PDFs can&rsquo;t be read — for those, download a CSV or OFX file from online banking instead, usually under &ldquo;Download transactions&rdquo;.
               </div>
               {busy && (
@@ -531,6 +560,14 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
               Save as preset
             </label>
             <button
+              onClick={downloadCsv}
+              disabled={!csvPreview || 'error' in csvPreview}
+              className="rounded-full border border-[var(--primary)] text-[var(--primary)] hover:bg-[var(--primary-soft)] disabled:border-[var(--border)] disabled:text-[var(--text-faint)] text-[13.5px] font-semibold px-5 py-2.5 transition-all flex items-center gap-2"
+            >
+              <Download size={15} />
+              Download as CSV
+            </button>
+            <button
               onClick={checkDuplicates}
               disabled={busy}
               className="rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:bg-[var(--text-faint)] text-white text-[13.5px] font-semibold px-5 py-2.5 transition-all active:translate-y-[1px] flex items-center gap-2"
@@ -539,6 +576,42 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
               Check for duplicates
             </button>
           </div>
+
+          {csvPreview && 'result' in csvPreview && (
+            <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] overflow-hidden">
+              <div className="px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text-strong)]">Preview — this is your CSV</div>
+                  <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                    {csvPreview.result.rows.length} transactions · money in {N(csvPreview.result.totals.moneyIn)} · money out {N(Math.abs(csvPreview.result.totals.moneyOut))} · net {SIGNED(csvPreview.result.totals.net)}
+                    {csvPreview.result.skipped.length > 0 && (
+                      <span className="text-[var(--warning)]"> · {csvPreview.result.skipped.length} row{csvPreview.result.skipped.length === 1 ? '' : 's'} could not be read and will be left out</span>
+                    )}
+                  </div>
+                </div>
+                <button onClick={downloadCsv} className="rounded-full border border-[var(--primary)] text-[var(--primary)] hover:bg-[var(--primary-soft)] text-[13px] font-semibold px-4 py-2 transition-all flex items-center gap-2">
+                  <Download size={14} /> {statementCsvFileName(parseData.fileNames ?? [parseData.fileName])}
+                </button>
+              </div>
+              <div className="grid grid-cols-[110px_1fr_110px_110px] px-4 py-2 border-b border-[var(--border)] font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-faint)]">
+                <div>Date</div><div>Description</div><div className="text-right">Amount</div><div className="text-right">Balance</div>
+              </div>
+              {csvPreview.result.rows.slice(0, 8).map((row, i) => (
+                <div key={i} className="grid grid-cols-[110px_1fr_110px_110px] px-4 py-2.5 border-b border-[var(--surface-3)] last:border-b-0 text-[12.5px] items-center">
+                  <div className="font-mono text-[var(--text-muted)]">{row.date}</div>
+                  <div className="text-[var(--text)] truncate">{row.description}</div>
+                  <div className={cn('text-right font-mono tabular-nums', row.amount >= 0 ? 'text-[var(--success)]' : 'text-[var(--text-strong)]')}>{SIGNED(row.amount)}</div>
+                  <div className="text-right font-mono tabular-nums text-[var(--text-muted)]">{row.balance !== null ? N(row.balance) : '—'}</div>
+                </div>
+              ))}
+              {csvPreview.result.rows.length > 8 && (
+                <div className="px-4 py-2.5 text-xs text-[var(--text-muted)]">…and {csvPreview.result.rows.length - 8} more rows in the CSV. Download it, or continue below to import directly.</div>
+              )}
+            </div>
+          )}
+          {csvPreview && 'error' in csvPreview && (
+            <div className="text-xs text-[var(--warning)]">{csvPreview.error}</div>
+          )}
 
           {dryRun && dryRun.preview.length > 0 && (
             <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] overflow-hidden">
