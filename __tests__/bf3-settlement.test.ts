@@ -22,6 +22,8 @@ const mockMembershipFindMany = jest.fn();
 const mockNotificationCreate = jest.fn();
 jest.mock('@/lib/db', () => ({
   db: {
+    chartOfAccount: { findMany: async () => { const c = await mockCoaFindFirst(); return c ? [{ id: c.id, code: '6000' }] : []; } },
+    bankConnection: { update: (...a: unknown[]) => mockConnectionUpdate(...a) },
     bankRule: { findMany: (...a: unknown[]) => mockBankRuleFindMany(...a) },
     membership: { findMany: (...a: unknown[]) => mockMembershipFindMany(...a) },
     notification: { create: (...a: unknown[]) => mockNotificationCreate(...a) },
@@ -44,6 +46,7 @@ jest.mock('@/lib/db', () => ({
         },
         bankFeedTransaction: {
           findUnique: (...a: unknown[]) => mockLinkFindUnique(...a),
+          findMany: async (args: any) => { const out = []; for (const id of args.where.providerTransactionId.in as string[]) { const link = await mockLinkFindUnique(); if (link) out.push({ providerAccountId: 'pa-1', providerTransactionId: id, ...link }); } return out; },
           upsert: (...a: unknown[]) => mockLinkUpsert(...a),
           create: (...a: unknown[]) => mockLinkCreate(...a),
           update: (...a: unknown[]) => mockLinkUpdate(...a),

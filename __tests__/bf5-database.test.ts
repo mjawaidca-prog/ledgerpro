@@ -55,20 +55,20 @@ run('BF-5 real PostgreSQL sync lifecycle', () => {
     await db.$disconnect();
   });
 
-  test('second-page failure rolls back rows and cursor but persists a failure record', async () => {
+  test('second-page failure keeps first committed page and cursor, persists failure record', async () => {
     mockSyncPage.mockResolvedValueOnce(page({ added: [item('bf5-row-1')], nextCursor: 'cursor-partial', hasMore: true }))
       .mockRejectedValueOnce(new Error('Synthetic provider failure'));
     await expect(syncConnection(connectionId, 'manual')).rejects.toThrow('Synthetic provider failure');
-    expect(await db.transaction.count({ where: { companyId } })).toBe(0);
-    expect(await db.bankFeedTransaction.count({ where: { connectionId } })).toBe(0);
-    expect((await db.bankConnection.findUniqueOrThrow({ where: { id: connectionId } })).transactionsCursor).toBe('cursor-start');
+    expect(await db.transaction.count({ where: { companyId } })).toBe(1); // page 1 committed atomically
+    expect(await db.bankFeedTransaction.count({ where: { connectionId } })).toBe(1);
+    expect((await db.bankConnection.findUniqueOrThrow({ where: { id: connectionId } })).transactionsCursor).toBe('cursor-partial');
     const runs = await db.bankSyncRun.findMany({ where: { connectionId } });
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ status: 'failed', addedCount: 0, dedupedCount: 0 });
+    expect(runs[0]).toMatchObject({ status: 'failed' });
 
-    mockSyncPage.mockResolvedValue(page({ added: [item('bf5-row-1')] }));
+    mockSyncPage.mockResolvedValue(page({ added: [item('bf5-row-2')] }));
     expect((await syncConnection(connectionId, 'manual')).added).toBe(1);
-    expect(mockSyncPage.mock.calls[2][0].cursor).toBe('cursor-start');
+    expect(mockSyncPage.mock.calls[2][0].cursor).toBe('cursor-partial'); // resumes, no re-read
     expect(await db.journalEntry.count({ where: { companyId } })).toBe(0);
   });
 
@@ -80,7 +80,7 @@ run('BF-5 real PostgreSQL sync lifecycle', () => {
     expect(await db.journalEntry.count({ where: { companyId } })).toBe(0);
   });
 
-  test('overlapping sync waits for the first commit and reads its committed cursor', async () => {
+  test('overlapping sync is skipped by the lease; next sync reads committed cursor', async () => {
     let release!: () => void;
     let entered!: () => void;
     const providerEntered = new Promise<void>((resolve) => { entered = resolve; });
@@ -92,17 +92,15 @@ run('BF-5 real PostgreSQL sync lifecycle', () => {
     }).mockResolvedValue(page());
     const first = syncConnection(connectionId, 'manual');
     await providerEntered;
-    const second = syncConnection(connectionId, 'cron');
-    let sawWaitingLock = false;
-    try {
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        const locks = await db.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted) AS waiting`;
-        if (locks[0]?.waiting) { sawWaitingLock = true; break; }
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    } finally { release(); }
-    await Promise.all([first, second]);
-    expect(sawWaitingLock).toBe(true);
+    // Batch 2B lease: the running BankSyncRun is the lease and Plaid HTTP
+    // runs outside any transaction, so an overlapping sync is skipped
+    // immediately instead of waiting on an advisory lock.
+    const second = await syncConnection(connectionId, 'cron');
+    expect(second.skipped).toBe(true);
+    release();
+    await first;
+    const third = await syncConnection(connectionId, 'cron');
+    expect(third.skipped).toBeFalsy();
     expect(mockSyncPage.mock.calls.map(([args]) => args.cursor)).toEqual(['cursor-start', 'cursor-complete']);
     expect(await db.transaction.count({ where: { companyId } })).toBe(1);
     expect(await db.bankSyncRun.count({ where: { connectionId, status: 'success' } })).toBe(2);

@@ -24,6 +24,8 @@ const mockBankRuleFindMany = jest.fn();
 const mockJournalCreate = jest.fn();
 jest.mock('@/lib/db', () => ({
   db: {
+    chartOfAccount: { findMany: async () => { const c = await mockCoaFindFirst(); return c ? [{ id: c.id, code: '6000' }] : []; } },
+    bankConnection: { update: (...a: unknown[]) => mockConnectionUpdate(...a) },
     bankRule: { findMany: (...a: unknown[]) => mockBankRuleFindMany(...a) },
     membership: { findMany: (...a: unknown[]) => mockMembershipFindMany(...a) },
     notification: { create: (...a: unknown[]) => mockNotificationCreate(...a) },
@@ -47,6 +49,7 @@ jest.mock('@/lib/db', () => ({
         },
         bankFeedTransaction: {
           findUnique: (...a: unknown[]) => mockLinkFindUnique(...a),
+          findMany: async (args: any) => { const out = []; for (const id of args.where.providerTransactionId.in as string[]) { const link = await mockLinkFindUnique(); if (link) out.push({ providerAccountId: 'pa-1', providerTransactionId: id, ...link }); } return out; },
           upsert: (...a: unknown[]) => mockLinkUpsert(...a),
           create: (...a: unknown[]) => mockLinkCreate(...a),
           updateMany: (...a: unknown[]) => mockLinkUpdateMany(...a),
@@ -117,11 +120,11 @@ describe('BF-2 sync', () => {
     expect(mockConnectionUpdate).not.toHaveBeenCalled();
   });
 
-  test('pagination budget fails the full batch and records failure', async () => {
+  test('pagination budget fails after committed pages and records failure on lease run', async () => {
     mockSyncPage.mockResolvedValue(page({ hasMore: true }));
     await expect(syncConnection('conn-1', 'manual')).rejects.toThrow('page budget');
     expect(mockSyncPage).toHaveBeenCalledTimes(8);
-    expect(mockSyncRunCreate).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'failed', addedCount: 0 }) }));
+    expect(mockSyncRunUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) }));
   });
 
   test('added rows become review-queue transactions with the shared dedupe key — and no journal entries', async () => {
@@ -239,7 +242,7 @@ describe('BF-2 sync', () => {
   test('a failed page marks the run failed and rethrows', async () => {
     mockSyncPage.mockRejectedValue(new Error('provider boom'));
     await expect(syncConnection('conn-1', 'webhook')).rejects.toThrow('provider boom');
-    expect(mockSyncRunCreate).toHaveBeenCalledWith(
+    expect(mockSyncRunUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) })
     );
   });
