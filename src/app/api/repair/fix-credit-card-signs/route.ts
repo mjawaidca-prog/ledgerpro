@@ -4,6 +4,23 @@ import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 export const dynamic = 'force-dynamic';
 
 /**
+ * Legacy one-off repair route (pre-July-2026 import sign fix). Disabled by
+ * default: both handlers return 410 Gone unless
+ * ENABLE_LEGACY_REPAIR_ROUTES=1 is set, in which case the existing
+ * owner/admin auth below applies unchanged.
+ */
+function legacyRepairGate(): NextResponse | null {
+  if (process.env.ENABLE_LEGACY_REPAIR_ROUTES === '1') return null;
+  return NextResponse.json(
+    {
+      error:
+        'This legacy repair route is disabled. Set ENABLE_LEGACY_REPAIR_ROUTES=1 to enable it temporarily.',
+    },
+    { status: 410 }
+  );
+}
+
+/**
  * GET /api/repair/fix-credit-card-signs
  *
  * Preview: shows credit card transactions from import batches created before
@@ -15,6 +32,8 @@ export const dynamic = 'force-dynamic';
  * have the wrong sign — flipping them corrects the amounts.
  */
 export async function GET(req: NextRequest) {
+  const gate = legacyRepairGate();
+  if (gate) return gate;
   try {
     const { companyId, error } = await requireCompany(req, { roles: ['owner', 'admin'] });
     if (error) return error;
@@ -133,6 +152,8 @@ export async function GET(req: NextRequest) {
  * from old import batches and adjusts account balances.
  */
 export async function POST(req: NextRequest) {
+  const gate = legacyRepairGate();
+  if (gate) return gate;
   try {
     const { companyId, userId, error } = await requireCompany(req, { roles: ['owner', 'admin'] });
     if (error) return error;

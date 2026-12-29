@@ -189,6 +189,37 @@ function applyEffects(lines: Map<string, ConsolidatedLine>, effects: Elimination
   }
 }
 
+/**
+ * Maps with bounded concurrency, returning results in input order regardless
+ * of completion order, so callers keep deterministic (companies-order)
+ * output and warnings. On failure no new items are started; in-flight
+ * items settle and the first error propagates.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await fn(items[index], index);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker())
+  );
+  return results;
+}
+
 export async function buildConsolidatedReport(opts: BuildOptions): Promise<ConsolidatedReport> {
   const { statement, companyIds, currency, eliminate, hideZero, excludeElim, manualElims } = opts;
 
@@ -266,9 +297,16 @@ export async function buildConsolidatedReport(opts: BuildOptions): Promise<Conso
   const perEntityCashFlow: EntityCashFlow[] = [];
   const perEntityAging: EntityAging[] = [];
   const warnings: ConsolidatedReport['warnings'] = [];
+  // Short codes are assigned sequentially in companies order (collision
+  // handling depends on order), before the parallel per-entity work.
   const usedCodes = new Set<string>();
+  const entityCodes = companies.map((c) => shortCode(c.name, usedCodes));
 
-  for (const company of companies) {
+  // Per-entity work runs with bounded concurrency (4); results are
+  // reassembled in companies order below, so entity order and warning
+  // order are identical to the previous sequential loop.
+  const perCompany = await mapWithConcurrency(companies, 4, async (company, index) => {
+    const companyWarnings: ConsolidatedReport['warnings'] = [];
     const isFx = company.currency !== currency;
 
     let closing: RateResult = { rate: 1, source: 'none' };
@@ -286,7 +324,7 @@ export async function buildConsolidatedReport(opts: BuildOptions): Promise<Conso
       const refDate = parentLink ? parentLink.createdAt : parentFy;
       historical = await getHistoricalRate(company.currency, currency, refDate, closing);
       if (closing.source === 'fallback' || average.source === 'fallback' || historical.source === 'fallback') {
-        warnings.push({
+        companyWarnings.push({
           code: 'fx_fallback',
           message: `${company.name} used indicative rates (no dated rate found) — closing ${closing.rate}, average ${average.rate}.`,
         });
@@ -315,8 +353,8 @@ export async function buildConsolidatedReport(opts: BuildOptions): Promise<Conso
         amount: normalBalance(a.type as EntityLine['type'], sourceActivity[a.code]) * rateFor(a.type as EntityLine['type']),
       }));
 
-    linesByCompany[company.id] = buildLines(activity);
-    if (isPointInTime) yearLinesByCompany[company.id] = buildLines(yearActivity);
+    const lines = buildLines(activity);
+    const yearLines = isPointInTime ? buildLines(yearActivity) : undefined;
 
     const entityMd = fyMonthDay(company.fiscalYearStart, company.fiscalYearEnd);
 
@@ -336,9 +374,9 @@ export async function buildConsolidatedReport(opts: BuildOptions): Promise<Conso
       }
     }
 
-    entityInfos.push({
+    const entityInfo: EntityInfo = {
       companyId: company.id,
-      code: shortCode(company.name, usedCodes),
+      code: entityCodes[index],
       name: company.name,
       currency: company.currency,
       fxRate: isFx ? closing.rate : null,
@@ -347,17 +385,29 @@ export async function buildConsolidatedReport(opts: BuildOptions): Promise<Conso
       fiscalYearEnd: company.fiscalYearEnd ? company.fiscalYearEnd.toISOString().slice(0, 10) : null,
       recut: entityMd !== parentFyEndMd,
       held,
-    });
+    };
 
-    if (statement === 'cash-flow') {
-      perEntityCashFlow.push(await collectEntityCashFlow(company.id, fromDate ?? parentFy, asOfDate, average.rate));
-    }
-    if (statement === 'ar-aging' || statement === 'ap-aging') {
-      perEntityAging.push(
-        await collectEntityAging(company.id, asOfDate, closing.rate, statement === 'ar-aging' ? 'ar' : 'ap')
-      );
-    }
+    const cashFlow =
+      statement === 'cash-flow'
+        ? await collectEntityCashFlow(company.id, fromDate ?? parentFy, asOfDate, average.rate)
+        : undefined;
+    const aging =
+      statement === 'ar-aging' || statement === 'ap-aging'
+        ? await collectEntityAging(company.id, asOfDate, closing.rate, statement === 'ar-aging' ? 'ar' : 'ap')
+        : undefined;
+
+    return { company, lines, yearLines, entityInfo, cashFlow, aging, warnings: companyWarnings };
+  });
+
+  for (const result of perCompany) {
+    linesByCompany[result.company.id] = result.lines;
+    if (result.yearLines) yearLinesByCompany[result.company.id] = result.yearLines;
+    entityInfos.push(result.entityInfo);
+    if (result.cashFlow) perEntityCashFlow.push(result.cashFlow);
+    if (result.aging) perEntityAging.push(result.aging);
+    for (const w of result.warnings) warnings.push(w);
   }
+
 
   // ── Merge ─────────────────────────────────────────────────
   const merged = mergeEntityLines(companies.map((c) => ({ companyId: c.id, lines: linesByCompany[c.id] })));
@@ -622,7 +672,9 @@ export async function buildConsolidatedDrilldown(opts: {
   const linesByCompany: Record<string, EntityLine[]> = {};
   let lineName = code;
 
-  for (const company of companies) {
+  // Bounded concurrency (4), reassembled in companies order — including
+  // lineName, where the last company carrying the code wins, as before.
+  const perCompany = await mapWithConcurrency(companies, 4, async (company) => {
     const isFx = company.currency !== currency;
     let closing: RateResult = { rate: 1, source: 'none' };
     let average: RateResult = { rate: 1, source: 'none' };
@@ -645,8 +697,9 @@ export async function buildConsolidatedDrilldown(opts: {
       getGLActivity(company.id, { to: asOfDate }),
     ]);
 
-    linesByCompany[company.id] = coa.map((a) => {
-      if (a.code === code) lineName = a.name;
+    let companyLineName: string | undefined;
+    const lines = coa.map((a) => {
+      if (a.code === code) companyLineName = a.name;
       return {
         code: a.code,
         name: a.name,
@@ -659,6 +712,13 @@ export async function buildConsolidatedDrilldown(opts: {
         amount: normalBalance(a.type as EntityLine['type'], activity[a.code]) * rateFor(a.type as EntityLine['type']),
       };
     });
+
+    return { company, lines, lineName: companyLineName };
+  });
+
+  for (const result of perCompany) {
+    linesByCompany[result.company.id] = result.lines;
+    if (result.lineName !== undefined) lineName = result.lineName;
   }
 
   const currencyOf: Record<string, string> = {};
