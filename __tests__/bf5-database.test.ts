@@ -80,7 +80,7 @@ run('BF-5 real PostgreSQL sync lifecycle', () => {
     expect(await db.journalEntry.count({ where: { companyId } })).toBe(0);
   });
 
-  test('overlapping sync waits for the first commit and reads its committed cursor', async () => {
+  test('overlapping sync is skipped by the lease; next sync reads committed cursor', async () => {
     let release!: () => void;
     let entered!: () => void;
     const providerEntered = new Promise<void>((resolve) => { entered = resolve; });
@@ -92,17 +92,15 @@ run('BF-5 real PostgreSQL sync lifecycle', () => {
     }).mockResolvedValue(page());
     const first = syncConnection(connectionId, 'manual');
     await providerEntered;
-    const second = syncConnection(connectionId, 'cron');
-    let sawWaitingLock = false;
-    try {
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        const locks = await db.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted) AS waiting`;
-        if (locks[0]?.waiting) { sawWaitingLock = true; break; }
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    } finally { release(); }
-    await Promise.all([first, second]);
-    expect(sawWaitingLock).toBe(true);
+    // Batch 2B lease: the running BankSyncRun is the lease and Plaid HTTP
+    // runs outside any transaction, so an overlapping sync is skipped
+    // immediately instead of waiting on an advisory lock.
+    const second = await syncConnection(connectionId, 'cron');
+    expect(second.skipped).toBe(true);
+    release();
+    await first;
+    const third = await syncConnection(connectionId, 'cron');
+    expect(third.skipped).toBeFalsy();
     expect(mockSyncPage.mock.calls.map(([args]) => args.cursor)).toEqual(['cursor-start', 'cursor-complete']);
     expect(await db.transaction.count({ where: { companyId } })).toBe(1);
     expect(await db.bankSyncRun.count({ where: { connectionId, status: 'success' } })).toBe(2);
