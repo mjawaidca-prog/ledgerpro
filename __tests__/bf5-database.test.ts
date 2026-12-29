@@ -55,20 +55,20 @@ run('BF-5 real PostgreSQL sync lifecycle', () => {
     await db.$disconnect();
   });
 
-  test('second-page failure rolls back rows and cursor but persists a failure record', async () => {
+  test('second-page failure keeps first committed page and cursor, persists failure record', async () => {
     mockSyncPage.mockResolvedValueOnce(page({ added: [item('bf5-row-1')], nextCursor: 'cursor-partial', hasMore: true }))
       .mockRejectedValueOnce(new Error('Synthetic provider failure'));
     await expect(syncConnection(connectionId, 'manual')).rejects.toThrow('Synthetic provider failure');
-    expect(await db.transaction.count({ where: { companyId } })).toBe(0);
-    expect(await db.bankFeedTransaction.count({ where: { connectionId } })).toBe(0);
-    expect((await db.bankConnection.findUniqueOrThrow({ where: { id: connectionId } })).transactionsCursor).toBe('cursor-start');
+    expect(await db.transaction.count({ where: { companyId } })).toBe(1); // page 1 committed atomically
+    expect(await db.bankFeedTransaction.count({ where: { connectionId } })).toBe(1);
+    expect((await db.bankConnection.findUniqueOrThrow({ where: { id: connectionId } })).transactionsCursor).toBe('cursor-partial');
     const runs = await db.bankSyncRun.findMany({ where: { connectionId } });
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ status: 'failed', addedCount: 0, dedupedCount: 0 });
+    expect(runs[0]).toMatchObject({ status: 'failed' });
 
-    mockSyncPage.mockResolvedValue(page({ added: [item('bf5-row-1')] }));
+    mockSyncPage.mockResolvedValue(page({ added: [item('bf5-row-2')] }));
     expect((await syncConnection(connectionId, 'manual')).added).toBe(1);
-    expect(mockSyncPage.mock.calls[2][0].cursor).toBe('cursor-start');
+    expect(mockSyncPage.mock.calls[2][0].cursor).toBe('cursor-partial'); // resumes, no re-read
     expect(await db.journalEntry.count({ where: { companyId } })).toBe(0);
   });
 

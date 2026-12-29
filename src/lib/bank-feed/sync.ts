@@ -7,9 +7,11 @@
 // The provider transaction id acts as the OFX FITID in the dedupe key.
 //
 // Safety rules:
-// - One sync per connection at a time (advisory lock + running-run guard).
-// - The cursor advances ONLY inside the same transaction that commits a
-//   full batch's rows — a partial failure re-reads from the starting cursor.
+// - One sync per connection at a time (Batch 2B lease: a running BankSyncRun
+//   claimed under a short advisory-lock transaction; Plaid HTTP runs OUTSIDE
+//   any Postgres transaction).
+// - Per-page atomicity: each page's rows + cursor commit together; a later
+//   page failure keeps earlier pages and resumes from the last cursor.
 // - Modified rows update only rows still in review (never reconciled, never
 //   voided); anything else is recorded on the sync run, never silently
 //   changed (formal correction alerts arrive in BF-3).
@@ -109,17 +111,15 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
   };
 
   try {
-    // The provider HTTP call runs inside this transaction, so the default
-    // 5s Prisma timeout would kill slower syncs mid-flight (P2028). Give
-    // the whole sync a generous budget; the advisory lock still serializes
-    // overlapping runs.
-    const outcome = await db.$transaction(async (tx) => {
+    // Batch 2B lease claim: short transaction only. The running BankSyncRun
+    // is the lease; provider HTTP below runs with no open transaction.
+    const lease: any = await db.$transaction(async (tx) => {
     // pg_advisory_xact_lock returns void — cast so the Prisma driver can
     // deserialize it. The lock releases when this transaction ends.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockTag}, 0))::text`;
 
     const connection = await tx.bankConnection.findUniqueOrThrow({ where: { id: connectionId } });
-    if (!bankFeedPilotAllowed(connection.companyId)) return { ...ZERO_OUTCOME, skipped: true };
+    if (!bankFeedPilotAllowed(connection.companyId)) return { skippedOutcome: { ...ZERO_OUTCOME, skipped: true } };
     if (connection.status === 'revoked') {
       throw new Error(`Connection is ${connection.status}.`);
     }
@@ -129,7 +129,7 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
       where: { connectionId, status: 'running', startedAt: { gt: new Date(Date.now() - 15 * 60_000) } },
     });
     if (running) {
-      return { ...ZERO_OUTCOME, syncRunId: running.id, skipped: true };
+      return { skippedOutcome: { ...ZERO_OUTCOME, syncRunId: running.id, skipped: true } };
     }
 
     const syncRun = await tx.bankSyncRun.create({
@@ -145,10 +145,16 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
       // Webhooks can arrive before the owner saves the initial mapping.
       // Keep the initial cursor so those rows are fetched after mapping.
       await tx.bankSyncRun.update({ where: { id: syncRun.id }, data: { status: 'success', finishedAt: new Date(), addedCount: 0, dedupedCount: 0 } });
-      return { ...ZERO_OUTCOME, syncRunId: syncRun.id, skipped: true };
+      return { skippedOutcome: { ...ZERO_OUTCOME, syncRunId: syncRun.id, skipped: true } };
     }
-    const byProviderId = new Map(accounts.map((a) => [a.providerAccountId, a]));
+    return { connection, syncRun, accounts };
+    }, { maxWait: 15000, timeout: 30000 });
+    if ('skippedOutcome' in lease) return lease.skippedOutcome;
+    const { connection, syncRun, accounts } = lease;
+    const byProviderId = new Map<string, any>(accounts.map((a: any) => [a.providerAccountId, a]));
     const rules = await loadRules(connection.companyId);
+    const coaRows = await db.chartOfAccount.findMany({ where: { companyId: connection.companyId, active: true }, select: { id: true, code: true } });
+    const coaByCode = new Map(coaRows.map((c) => [c.code, c.id]));
     const accessToken = decryptToken(connection.accessTokenEncrypted);
 
     const counts = { ...ZERO_OUTCOME };
@@ -157,10 +163,18 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
 
     try {
       for (;;) {
-        if (Date.now() - started > SYNC_CUTOFF_SECONDS * 1000) throw new Error('Sync exceeded pilot time budget; cursor unchanged.');
+        if (Date.now() - started > SYNC_CUTOFF_SECONDS * 1000) throw new Error('Sync exceeded pilot time budget; committed pages kept.');
 
-        const page = await syncTransactionsPage({ accessToken, cursor });
+        const page = await syncTransactionsPage({ accessToken, cursor }); // HTTP outside any tx
         pages += 1;
+        await db.$transaction(async (tx) => {
+        // Batched prefetch of feed links for this page (was findUnique per item).
+        const pageProviderIds = [...page.modified, ...page.added].flatMap((i: any) => [i.providerTransactionId, i.pendingTransactionId].filter(Boolean));
+        const prefetchedLinks = pageProviderIds.length ? await tx.bankFeedTransaction.findMany({
+          where: { connectionId, providerTransactionId: { in: pageProviderIds } },
+          include: { transaction: { select: { id: true, status: true, reconciledInId: true, voidedAt: true, categoryId: true, appliedRuleId: true, date: true } } },
+        }) : [];
+        const linkByKey = new Map(prefetchedLinks.map((l: any) => [`${l.providerAccountId}|${l.providerTransactionId}`, l]));
 
         for (const item of page.removed) {
           if (!item.transactionId) continue;
@@ -183,10 +197,7 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
         for (const item of page.modified) {
           const feedAccount = byProviderId.get(item.providerAccountId);
           if (!feedAccount?.financialAccountId) continue;
-          const link = await tx.bankFeedTransaction.findUnique({
-            where: { providerAccountId_providerTransactionId: { providerAccountId: item.providerAccountId, providerTransactionId: item.providerTransactionId } },
-            include: { transaction: { select: { id: true, status: true, reconciledInId: true, voidedAt: true, date: true } } },
-          });
+          const link = linkByKey.get(`${item.providerAccountId}|${item.providerTransactionId}`);
           if (!link?.transaction) continue;
           const row = link.transaction;
           const accountLockedThrough = feedAccount?.financialAccount?.lockedThrough ?? null;
@@ -226,15 +237,7 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
           // ── 1. Pending → settled: update the pending row in place, keeping
           // the user's categorization — never create a duplicate.
           if (item.pendingTransactionId) {
-            const pendingLink = await tx.bankFeedTransaction.findUnique({
-              where: {
-                providerAccountId_providerTransactionId: {
-                  providerAccountId: item.providerAccountId,
-                  providerTransactionId: item.pendingTransactionId,
-                },
-              },
-              include: { transaction: { select: { id: true, status: true, reconciledInId: true, voidedAt: true, categoryId: true, appliedRuleId: true, date: true } } },
-            });
+            const pendingLink = linkByKey.get(`${item.providerAccountId}|${item.pendingTransactionId}`);
             if (pendingLink?.transaction) {
               const row = pendingLink.transaction;
               const lockedThrough = feedAccount.financialAccount?.lockedThrough;
@@ -338,13 +341,7 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
           let appliedRuleId: string | null = null;
           if (hit) {
             appliedRuleId = hit.rule.id;
-            if (hit.categoryCode) {
-              const coa = await tx.chartOfAccount.findFirst({
-                where: { companyId: connection.companyId, code: hit.categoryCode, active: true },
-                select: { id: true },
-              });
-              categoryId = coa?.id ?? null;
-            }
+            if (hit.categoryCode) categoryId = coaByCode.get(hit.categoryCode) ?? null;
           }
 
           const row = await tx.transaction.create({
@@ -379,43 +376,41 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
         // This update is provisional until the entire batch commits.
         cursor = page.nextCursor;
         await tx.bankConnection.update({ where: { id: connectionId }, data: { transactionsCursor: cursor, lastSyncAt: new Date() } });
+        }, { maxWait: 15000, timeout: 30000 }); // page rows + cursor commit atomically
 
         if (!page.hasMore) break;
-        if (pages >= MAX_PAGES_PER_RUN) throw new Error('Sync exceeded pilot page budget; cursor unchanged.');
+        if (pages >= MAX_PAGES_PER_RUN) throw new Error('Sync exceeded pilot page budget; committed pages kept, resume from last cursor.');
       }
     } catch (error) {
       // Let the complete batch roll back, including its cursor, before recording failure.
       throw error;
     }
 
-    await tx.bankSyncRun.update({
+    await db.bankSyncRun.update({
       where: { id: syncRun.id },
       data: { status: 'success', finishedAt: new Date(), addedCount: counts.added, dedupedCount: counts.deduped },
     });
     // A successful authenticated provider read confirms reconnect succeeded.
     if (connection.status === 'login_required' || connection.status === 'error') {
-      await tx.bankConnection.update({ where: { id: connectionId }, data: { status: 'active' } });
+      await db.bankConnection.update({ where: { id: connectionId }, data: { status: 'active' } });
     }
 
-    return { ...counts, syncRunId: syncRun.id, pages };
-    }, { maxWait: 15000, timeout: 60000 });
+    const outcome = { ...counts, syncRunId: syncRun.id, pages };
     // A rolled-back batch must not leave misleading correction notifications.
     for (const notice of notifications) await notifyCompany(notice.companyId, notice.title, notice.body);
     return outcome;
   } catch (error) {
-    // The transaction has now rolled back: its running row no longer exists.
-    // Create the failure evidence outside it; do not update an uncommitted row.
+    // Lease run persists; mark it failed. Earlier pages already committed.
     if (syncRunId && failureCompany) {
       const company = failureCompany as { companyId: string; institutionName: string; notifyOnFailure: boolean };
       try {
-        await db.bankSyncRun.create({ data: {
-          connectionId, trigger, status: 'failed', startedAt: new Date(started),
-          finishedAt: new Date(), error: 'Sync failed; no batch rows or cursor changes committed.',
-          addedCount: 0, dedupedCount: 0,
+        await db.bankSyncRun.update({ where: { id: syncRunId }, data: {
+          status: 'failed', finishedAt: new Date(),
+          error: 'Sync failed; committed pages and cursor kept, resume on retry.',
         } });
       } catch { console.error('[bf-sync] could not persist failure record'); }
       if (company.notifyOnFailure) await notifyCompany(company.companyId, 'Bank feed: sync failed',
-        'The bank feed could not synchronize. No batch changes were committed. Retry or contact support.');
+        'The bank feed could not synchronize. Committed pages were kept; retry resumes from the last cursor.');
     }
     throw error;
   }
