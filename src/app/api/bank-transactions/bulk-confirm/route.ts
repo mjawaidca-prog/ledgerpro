@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { bulkConfirmSuggestions } from '@/lib/ai/categorization';
@@ -38,6 +39,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: result });
   } catch (err: any) {
     console.error('POST /api/bank-transactions/bulk-confirm error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to bulk-confirm suggestions' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to bulk-confirm suggestions');
   }
 }

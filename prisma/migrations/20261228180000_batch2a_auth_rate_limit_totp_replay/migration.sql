@@ -1,0 +1,6 @@
+-- Batch 2A additive only: TOTP replay prevention + login/MFA lockout counters.
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "mfaLastUsedStep" INTEGER;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "loginFailedCount" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "loginLockedUntil" TIMESTAMP(3);
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "mfaFailedCount" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "mfaLockedUntil" TIMESTAMP(3);

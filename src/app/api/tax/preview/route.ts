@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { z } from 'zod';
 import { isTaxDate } from '@/lib/tax/date';
 import { requireCompany } from '@/lib/api-helpers';
@@ -31,6 +32,6 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     if (error instanceof TaxPostingError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     console.error('POST /api/tax/preview error:', error);
-    return NextResponse.json({ error: error instanceof Error ? error.message : 'Tax preview failed.' }, { status: 500 });
+    return safeErrorResponse(error, 'Tax preview failed.');
   }
 }

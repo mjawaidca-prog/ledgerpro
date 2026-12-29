@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { createReceiptFromUpload, listReceipts, attachReceipt } from '@/lib/receipts/service';
 
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ data });
   } catch (err: any) {
     console.error('GET /api/receipts error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to list receipts' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to list receipts');
   }
 }
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { voidJournalEntry } from '@/lib/journal';
@@ -40,6 +41,6 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     if (err.message?.includes('already been voided')) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
-    return NextResponse.json({ error: err.message || 'Failed to void revaluation' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to void revaluation');
   }
 }

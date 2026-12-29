@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { runLoanStatementExtraction } from '@/lib/loans/statement-pipeline';
 import { getLoanStatement } from '@/lib/loans/statement-service';
@@ -34,6 +35,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ data: { statement, extraction: result } });
   } catch (err: any) {
     console.error('POST /api/loans/statements/[id]/extract error:', err);
-    return NextResponse.json({ error: err?.message || 'Failed to run the AI read' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to run the AI read');
   }
 }

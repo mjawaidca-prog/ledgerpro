@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import {
   createLoanStatementFromUpload,
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ data });
   } catch (err: any) {
     console.error('GET /api/loans/statements error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to list loan statements' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to list loan statements');
   }
 }
 

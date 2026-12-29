@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { z } from 'zod';
@@ -71,6 +72,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: budget }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/budgets error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to create budget' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to create budget');
   }
 }

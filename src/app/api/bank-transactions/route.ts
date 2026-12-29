@@ -18,15 +18,17 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const accountId = searchParams.get('accountId');
     const queue = searchParams.get('queue') === '1';
-    const limit = Math.min(Number(searchParams.get('limit') ?? 100) || 100, 500);
+    const limit = Math.min(Math.max(Number(searchParams.get('limit') ?? 100) || 100, 1), 500);
+    const cursor = searchParams.get('cursor'); // Batch 2A cursor pagination (backward compatible)
 
     const where: any = { companyId };
     if (accountId) where.financialAccountId = accountId;
 
-    const rows = await db.transaction.findMany({
+    const fetched = await db.transaction.findMany({
       where: { ...where, status: { in: [...TO_REVIEW_STATUSES, 'categorized'] } },
-      orderBy: { date: 'desc' },
-      take: limit,
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       include: {
         account: { select: { name: true, glAccountCode: true, currency: true } },
         category: { select: { id: true, code: true, name: true } },
@@ -34,6 +36,9 @@ export async function GET(req: NextRequest) {
         appliedRule: { select: { id: true, name: true } },
       },
     });
+    const hasMore = fetched.length > limit;
+    const rows = hasMore ? fetched.slice(0, limit) : fetched;
+    const nextCursor = hasMore ? rows[rows.length - 1]?.id ?? null : null;
 
     const openInvoices = await db.invoice.findMany({
       where: { companyId, status: { in: ['sent', 'overdue'] } },
@@ -64,6 +69,18 @@ export async function GET(req: NextRequest) {
       if (!aiSuggestionByTx.has(s.transactionId)) aiSuggestionByTx.set(s.transactionId, s);
     }
 
+    // Indexed maps (was contacts.find + openInvoices.filter per row: O(rows x contacts)).
+    const invoicesByCustomer = new Map<string, typeof openInvoices>();
+    for (const inv of openInvoices) {
+      const list = invoicesByCustomer.get(inv.customerId) ?? [];
+      list.push(inv); invoicesByCustomer.set(inv.customerId, list);
+    }
+    const contactsByFirstToken = new Map<string, typeof contacts>();
+    for (const c of contacts) {
+      const token = c.name.toLowerCase().split(' ')[0];
+      const list = contactsByFirstToken.get(token) ?? [];
+      list.push(c); contactsByFirstToken.set(token, list);
+    }
     const queueRows = rows.map((t) => {
       const posted = t.status === 'reconciled' && t.matchRef;
       let pill: 'Match found' | 'To categorize' | 'Needs match' | 'Categorized' | 'Posted' = 'To categorize';
@@ -78,14 +95,14 @@ export async function GET(req: NextRequest) {
         // Suggest only for inflows with a payee resolving to a customer with
         // exactly one open invoice of the same amount.
         if (Number(t.amount) > 0 && t.payeeGuess) {
-          const contact = contacts.find(
-            (c) =>
-              c.name.toLowerCase().includes(t.payeeGuess!.toLowerCase().split(' ')[0]) ||
-              t.payeeGuess!.toLowerCase().includes(c.name.toLowerCase())
-          );
+          const guess = t.payeeGuess!.toLowerCase();
+          const candidates = contactsByFirstToken.get(guess.split(' ')[0]) ?? contacts;
+          const contact = candidates.find(
+            (c) => c.name.toLowerCase().includes(guess.split(' ')[0]) || guess.includes(c.name.toLowerCase())
+          ) ?? contacts.find((c) => guess.includes(c.name.toLowerCase()));
           if (contact) {
-            const matching = openInvoices.filter(
-              (inv) => inv.customerId === contact.id && Math.abs(Number(inv.total) - Number(inv.paidAmount) - Math.abs(Number(t.amount))) <= 0.01
+            const matching = (invoicesByCustomer.get(contact.id) ?? []).filter(
+              (inv) => Math.abs(Number(inv.total) - Number(inv.paidAmount) - Math.abs(Number(t.amount))) <= 0.01
             );
             if (matching.length === 1) {
               suggested = {
@@ -154,6 +171,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       data: {
         rows: queue ? queueRows : queueRows,
+        pagination: { nextCursor, hasMore, limit },
         tiles: {
           toReview,
           suggestedMatches: suggestedCount,

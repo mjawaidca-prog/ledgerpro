@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard, accountLockedGuard } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 
@@ -48,6 +49,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { updated: result.count, skipped: ids.length - result.count } });
   } catch (err: any) {
     console.error('POST /api/bank-transactions/bulk-status error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to update transactions' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to update transactions');
   }
 }

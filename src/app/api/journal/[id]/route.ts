@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { requireCompany, auditLog, closedPeriodGuard } from '@/lib/api-helpers';
@@ -201,7 +202,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ data: updated });
   } catch (error: any) {
     console.error('PUT /api/journal/[id] error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to update' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to update');
   }
 }
 
@@ -273,6 +274,6 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
       return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
     }
     console.error('DELETE /api/journal/[id] error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to void journal entry' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to void journal entry');
   }
 }

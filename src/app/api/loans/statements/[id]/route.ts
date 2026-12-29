@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany } from '@/lib/api-helpers';
 import { getLoanStatement } from '@/lib/loans/statement-service';
 
@@ -15,6 +16,6 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ data: { statement } });
   } catch (err: any) {
     console.error('GET /api/loans/statements/[id] error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to load loan statement' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to load loan statement');
   }
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import Stripe from 'stripe';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
@@ -197,9 +198,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { url: session.url } });
   } catch (error: any) {
     console.error('[stripe] Checkout session error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to create checkout session' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to create checkout session');
   }
 }

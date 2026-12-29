@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
@@ -117,6 +118,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: { entry, newBalance: Number(account.currentBalance) + amount } });
   } catch (err: any) {
     console.error('POST /api/accounts/opening-balance error:', err);
-    return NextResponse.json({ error: err.message || 'Failed' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed');
   }
 }

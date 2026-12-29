@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { runReceiptExtraction } from '@/lib/receipts/extraction-pipeline';
 import { getReceipt } from '@/lib/receipts/service';
@@ -32,6 +33,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ data: { receipt, extraction: result } });
   } catch (err: any) {
     console.error('POST /api/receipts/[id]/extract error:', err);
-    return NextResponse.json({ error: err?.message || 'Failed to run the AI read' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to run the AI read');
   }
 }

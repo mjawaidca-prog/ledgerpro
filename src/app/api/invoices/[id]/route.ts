@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog, closedPeriodGuard } from '@/lib/api-helpers';
 import { invoiceUpdateSchema } from '@/lib/validators/invoice';
@@ -250,7 +251,7 @@ export async function PUT(
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
     console.error('PUT /api/invoices/[id] error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to update invoice' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to update invoice');
   }
 }
 

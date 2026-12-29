@@ -37,6 +37,11 @@ model User {
   mfaEnabled         Boolean  @default(false)
   mfaEnabledAt       DateTime?
   mfaBackupCodes     String[] @default([])
+  mfaLastUsedStep    Int? // Batch 2A TOTP replay prevention: last accepted 30s step
+  loginFailedCount   Int      @default(0)
+  loginLockedUntil   DateTime?
+  mfaFailedCount     Int      @default(0)
+  mfaLockedUntil     DateTime?
 
   memberships              Membership[]
   receiptUploadLinks       ReceiptUploadLink[]

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog, closedPeriodGuard } from '@/lib/api-helpers';
@@ -107,10 +108,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ data: ic }, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/intercompany/transactions error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to post inter-company transaction' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to post inter-company transaction');
   }
 }
 
@@ -180,9 +178,6 @@ export async function GET(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('GET /api/intercompany/transactions error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to fetch transactions' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to fetch transactions');
   }
 }

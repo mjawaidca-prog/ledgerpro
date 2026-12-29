@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/api/safe-error';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
@@ -274,6 +275,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
     console.error('POST /api/bills error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to create bill' }, { status: 500 });
+    return safeErrorResponse(error, 'Failed to create bill');
   }
 }
