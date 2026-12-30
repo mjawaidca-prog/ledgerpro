@@ -221,32 +221,32 @@ export function Rail({
               ? [...section.items, { href: '/accountant', label: 'Accountant', icon: Briefcase }]
               : section.items;
           return (
-            <div key={section.id} className="mb-1">
+            <div key={section.id} className="rail-section-group mb-1">
               <div className="rail-section-label">{section.label}</div>
               {items.map(renderLink)}
             </div>
           );
         })}
 
-        <div style={{ height: 1, background: 'var(--side-border)', margin: '6px 8px' }} />
-
         {/* Collapsible Settings section (auto-expanded when on a /settings or /control-center route) */}
-        <button
-          type="button"
-          onClick={() => setSettingsOpen((open) => !open)}
-          className="rail-section-label w-full cursor-pointer hover:text-[var(--side-text)] transition-colors"
-          aria-expanded={settingsOpen}
-        >
-          <span>Settings</span>
-          {settingsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </button>
+        <div className="rail-section-group mb-1">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((open) => !open)}
+            className="rail-section-label w-full cursor-pointer hover:text-white transition-colors"
+            aria-expanded={settingsOpen}
+          >
+            <span>Settings</span>
+            {settingsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          </button>
 
-        {settingsOpen && (
-          <div className="mb-1">
-            {isPlatformAdmin && renderLink({ href: '/control-center', label: 'Control Center', icon: ShieldCheck })}
-            {settingsNavItems.map(renderLink)}
-          </div>
-        )}
+          {settingsOpen && (
+            <div>
+              {isPlatformAdmin && renderLink({ href: '/control-center', label: 'Control Center', icon: ShieldCheck })}
+              {settingsNavItems.map(renderLink)}
+            </div>
+          )}
+        </div>
       </nav>
 
       {/* User footer (Sign Out lives in the Topbar account menu to avoid duplicate controls) */}

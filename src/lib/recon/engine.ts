@@ -31,6 +31,7 @@ import {
   type MatchTargetKind,
   type PayeeMatchMemory,
 } from './memory';
+import { findExactSubsets } from './subset-solver';
 
 export interface ReconBankRow {
   id: string;
@@ -274,11 +275,24 @@ export function proposeMatches(input: ProposeInput): MatchProposal[] {
     });
   }
 
-  // ── Splits: 2–3 open documents summing EXACTLY to the row ─────────
+  // ── Splits: 2–4 open documents summing EXACTLY to the row ─────────
+  // Prioritize documents belonging to the resolved payee first, then oldest
+  // due date, and filter out individually rejected documents up front so the
+  // bounded branch-and-bound solver scales smoothly up to 60 open documents.
   const splitPool = docs
-    .filter((d) => d.outstanding > 0 && cents(d.outstanding) < cents(rowAmount))
-    .sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'))
-    .slice(0, 12);
+    .filter(
+      (d) =>
+        d.outstanding > 0 &&
+        cents(d.outstanding) < cents(rowAmount) &&
+        !input.rejectedSingles.has(pairingKeyFor(d.type, d.id)),
+    )
+    .sort((a, b) => {
+      const aHit = resolvedContact !== null && a.contactId === resolvedContact.id ? 0 : 1;
+      const bHit = resolvedContact !== null && b.contactId === resolvedContact.id ? 0 : 1;
+      if (aHit !== bHit) return aHit - bHit;
+      return (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999');
+    })
+    .slice(0, 60);
 
   const considerSplit = (combo: OpenDocument[]) => {
     const sum = combo.reduce((s, d) => s + cents(d.outstanding), 0);
@@ -301,7 +315,7 @@ export function proposeMatches(input: ProposeInput): MatchProposal[] {
       (d) => resolvedContact !== null && resolvedContact.id === d.contactId
     ).length;
     if (payeeHits > 0) {
-      score += Math.min(0.1, payeeHits * 0.05);
+      score += Math.min(0.15, payeeHits * 0.05);
       reasons.push(`${payeeHits} of them ${payeeHits === 1 ? 'is' : 'are'} for ${resolvedContact!.name}`);
     }
     const mem = memoryBoostFor({
@@ -317,13 +331,13 @@ export function proposeMatches(input: ProposeInput): MatchProposal[] {
     push({ kind: 'split', targets, remainder: 0, score, reasons });
   };
 
-  for (let i = 0; i < splitPool.length; i++) {
-    for (let j = i + 1; j < splitPool.length; j++) {
-      considerSplit([splitPool[i], splitPool[j]]);
-      for (let k = j + 1; k < splitPool.length; k++) {
-        considerSplit([splitPool[i], splitPool[j], splitPool[k]]);
-      }
-    }
+  const { matches: exactSplitCombos } = findExactSubsets(
+    splitPool.map((d) => ({ item: d, cents: cents(d.outstanding) })),
+    cents(rowAmount),
+    { minSize: 2, maxSize: 4, maxMatches: 24, maxNodes: 25_000 },
+  );
+  for (const combo of exactSplitCombos) {
+    considerSplit(combo);
   }
 
   // ── Document + remainder (bill + fee, short-paid invoice) ─────────
