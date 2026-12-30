@@ -39,7 +39,7 @@ const TYPES: Record<string, string> = {
 };
 
 function qcSaleJournalLines(): QstJournalLine[] {
-  const splits = [{ categoryCode: '4000', amount: 1149.75, taxProvince: 'QC', taxInclusive: true, taxRecoverable: true }];
+  const splits = [{ categoryCode: '4000', amount: 1149.75, taxCode: null, taxRate: null, taxProvince: 'QC', taxInclusive: true, taxRecoverable: true }];
   const computed = computeSplitTaxes(splits, 'in');
   const postings = buildPostingLines({
     splits: computed.map((c) => ({ categoryCode: c.categoryCode, net: c.net, taxAmount: c.taxAmount, taxCode: c.taxCode, tax: c.tax })),
@@ -53,7 +53,7 @@ function qcSaleJournalLines(): QstJournalLine[] {
 }
 
 function qcPurchaseJournalLines(): QstJournalLine[] {
-  const splits = [{ categoryCode: '6300', amount: 1149.75, taxProvince: 'QC', taxInclusive: true, taxRecoverable: true }];
+  const splits = [{ categoryCode: '6300', amount: 1149.75, taxCode: null, taxRate: null, taxProvince: 'QC', taxInclusive: true, taxRecoverable: true }];
   const computed = computeSplitTaxes(splits, 'out');
   const postings = buildPostingLines({
     splits: computed.map((c) => ({ categoryCode: c.categoryCode, net: c.net, taxAmount: c.taxAmount, taxCode: c.taxCode, tax: c.tax })),

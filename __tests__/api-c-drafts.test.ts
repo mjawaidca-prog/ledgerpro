@@ -16,7 +16,7 @@ jest.mock('@/lib/db', () => ({
     invoice: { create: (...a: unknown[]) => mockInvoiceCreate(...a) },
     company: { findUniqueOrThrow: (...a: unknown[]) => mockCompanyFind(...a) },
     apiIdempotencyRecord: { findUnique: (...a: unknown[]) => mockIdemFindUnique(...a), create: (...a: unknown[]) => mockIdemCreate(...a) },
-    $transaction: (fn: unknown) => fn({ $executeRaw: jest.fn(), auditLog: { create: mockAuditLog }, webhookEndpoint: { findMany: jest.fn().mockResolvedValue([]) }, company: { findUniqueOrThrow: mockCompanyFind }, contact: { create: mockContactCreate, findFirst: mockContactFindFirst }, invoice: { create: mockInvoiceCreate }, apiIdempotencyRecord: { findUnique: mockIdemFindUnique, create: mockIdemCreate } }),
+    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: jest.fn(), auditLog: { create: mockAuditLog }, webhookEndpoint: { findMany: jest.fn().mockResolvedValue([]) }, company: { findUniqueOrThrow: mockCompanyFind }, contact: { create: mockContactCreate, findFirst: mockContactFindFirst }, invoice: { create: mockInvoiceCreate }, apiIdempotencyRecord: { findUnique: mockIdemFindUnique, create: mockIdemCreate } }),
   },
 }));
 

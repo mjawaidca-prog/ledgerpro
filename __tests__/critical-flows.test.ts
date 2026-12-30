@@ -34,7 +34,7 @@ describe('Balance Integrity', () => {
     // Balance was never incremented → deleting must not decrement
     const balanceBefore = 0;
     const txAmount = -29.99;
-    const txStatus = 'toreview';
+    const txStatus: string = 'toreview';
 
     // Correct behavior: only reverse balance if status === 'reconciled'
     const shouldReverse = txStatus === 'reconciled';

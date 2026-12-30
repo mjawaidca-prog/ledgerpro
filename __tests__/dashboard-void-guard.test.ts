@@ -22,7 +22,7 @@ jest.mock('@/lib/db', () => ({
     },
     taxPosting: { findFirst: (...a: unknown[]) => mockTaxPostingFindFirst(...a) },
     companyTaxConfiguration: { findUnique: (...a: unknown[]) => mockTaxConfigurationFindUnique(...a) },
-    $transaction: (fn: unknown) => {
+    $transaction: (fn: (tx: unknown) => unknown) => {
       mockTransaction(fn);
       return fn({
         invoice: { findUniqueOrThrow: mockInvoiceFindUniqueOrThrow, update: mockInvoiceUpdate },

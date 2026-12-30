@@ -209,20 +209,22 @@ describe('Azure provider — network path against a fake fetch', () => {
 
 describe('provider configuration from env', () => {
   test('no env → no provider; both variables → the Azure provider', () => {
-    expect(createAzureProviderFromEnv({})).toBeNull();
-    expect(createAzureProviderFromEnv({ AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT: 'https://di.example' })).toBeNull();
-    expect(createAzureProviderFromEnv({ AZURE_DOCUMENT_INTELLIGENCE_KEY: 'k' })).toBeNull();
+    expect(createAzureProviderFromEnv({ NODE_ENV: 'test' })).toBeNull();
+    expect(createAzureProviderFromEnv({ NODE_ENV: 'test', AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT: 'https://di.example' })).toBeNull();
+    expect(createAzureProviderFromEnv({ NODE_ENV: 'test', AZURE_DOCUMENT_INTELLIGENCE_KEY: 'k' })).toBeNull();
 
     const provider = createAzureProviderFromEnv({
+      NODE_ENV: 'test',
       AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT: 'https://di.example',
       AZURE_DOCUMENT_INTELLIGENCE_KEY: 'k',
     });
     expect(provider?.id).toBe(AZURE_DI_PROVIDER_ID);
     expect(provider?.isConfigured()).toBe(true);
 
-    expect(resolveReceiptOcrProvider({})).toBeNull();
+    expect(resolveReceiptOcrProvider({ NODE_ENV: 'test' })).toBeNull();
     expect(
       resolveReceiptOcrProvider({
+        NODE_ENV: 'test',
         AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT: 'https://di.example',
         AZURE_DOCUMENT_INTELLIGENCE_KEY: 'k',
       })?.id,

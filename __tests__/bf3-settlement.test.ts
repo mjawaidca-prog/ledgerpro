@@ -28,7 +28,7 @@ jest.mock('@/lib/db', () => ({
     membership: { findMany: (...a: unknown[]) => mockMembershipFindMany(...a) },
     notification: { create: (...a: unknown[]) => mockNotificationCreate(...a) },
     bankSyncRun: { update: (...a: unknown[]) => mockSyncRunUpdate(...a) },
-    $transaction: (fn: unknown) =>
+    $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
         $queryRaw: (...a: unknown[]) => mockTxQueryRaw(...a),
         bankConnection: { findUniqueOrThrow: (...a: unknown[]) => mockConnectionFindUniqueOrThrow(...a), update: (...a: unknown[]) => mockConnectionUpdate(...a) },

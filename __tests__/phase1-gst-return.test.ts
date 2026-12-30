@@ -24,7 +24,7 @@ const jl = (accountCode: string, accountType: string, debit: number, credit: num
 /** Post Muja-shaped revenue through the real branch-1 path and shape the
  *  resulting posting lines as journal lines for the return computation. */
 function mujaRevenueJournalLines(): GstJournalLine[] {
-  const splits = [{ categoryCode: '4000', amount: 180174.75, taxProvince: 'AB', taxInclusive: true, taxRecoverable: true }];
+  const splits = [{ categoryCode: '4000', amount: 180174.75, taxCode: null, taxRate: null, taxProvince: 'AB', taxInclusive: true, taxRecoverable: true }];
   const computed = computeSplitTaxes(splits, 'in');
   const postings = buildPostingLines({
     splits: computed.map((c) => ({ categoryCode: c.categoryCode, net: c.net, taxAmount: c.taxAmount, taxCode: c.taxCode, tax: c.tax })),
