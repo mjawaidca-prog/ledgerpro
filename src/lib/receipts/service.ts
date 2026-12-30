@@ -19,6 +19,7 @@ import { runReceiptExtraction } from './extraction-pipeline';
 import { parseReceiptText } from './parse';
 import { suggestForReceipt, buildReceiptSplit, type ReceiptSuggestion } from './suggest';
 import { matchStatesForReceipts } from './match-server';
+import { verifyReceiptCraCompliance } from './cra-tax-verify';
 
 interface ExtractionFieldValue {
   value?: string | null;
@@ -48,9 +49,10 @@ export interface ReceiptRecordLike {
   ocrTotal?: unknown;
   ocrSubtotal?: unknown;
   ocrTaxAmount?: unknown;
+  ocrRawText?: string | null;
   ocrConfidence?: unknown;
   suggestedCategoryId?: string | null;
-  suggestedCategory?: { code: string } | null;
+  suggestedCategory?: { code: string; name?: string; gifiCode?: string | null } | null;
   suggestedSource?: string | null;
   extractionStatus?: string | null;
   extractionProvider?: string | null;
@@ -65,17 +67,46 @@ export type SerializedReceipt = ReturnType<typeof serializeReceipt>;
 
 /**
  * Attach each receipt's match-proposal state (confirmed / proposed /
- * none) for the inbox UI. Best-effort by contract, like the AI
- * extraction: a matching failure (or the rejection table not being
- * migrated yet) must never fail the receipt list itself.
+ * none) and closed-loop CRA pre-post tax verification for the inbox UI.
+ * Best-effort by contract: a matching failure must never fail the list.
  */
 async function withMatchStates(companyId: string, rows: ReceiptRecordLike[], serialized: SerializedReceipt[]) {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  let companyProvince: string | null = null;
   try {
-    const states = await matchStatesForReceipts(companyId, rows);
-    return serialized.map((s) => ({ ...s, matchProposal: states.get(s.id) ?? { state: 'none' as const } }));
+    const company = await db.company.findUnique({ where: { id: companyId }, select: { province: true } });
+    companyProvince = company?.province ?? null;
   } catch {
-    return serialized.map((s) => ({ ...s, matchProposal: { state: 'none' as const } }));
+    companyProvince = null;
   }
+
+  let states: Map<string, any> = new Map();
+  try {
+    states = await matchStatesForReceipts(companyId, rows);
+  } catch {
+    states = new Map();
+  }
+
+  return serialized.map((s) => {
+    const matchProposal = states.get(s.id) ?? { state: 'none' as const };
+    const raw = byId.get(s.id);
+    const craVerification = verifyReceiptCraCompliance({
+      merchant: s.merchant,
+      date: s.date,
+      total: s.total,
+      subtotal: s.subtotal,
+      taxAmount: s.taxAmount,
+      rawText: raw?.ocrRawText ?? null,
+      extractedCurrency: s.extractedCurrency,
+      companyProvince,
+      categoryCode: s.suggestedCategoryCode,
+      categoryName: raw?.suggestedCategory?.name ?? null,
+      categoryGifiCode: raw?.suggestedCategory?.gifiCode ?? null,
+      matchedBankAmount: matchProposal.state === 'proposed' ? matchProposal.transaction.amount : null,
+      matchedBankCurrency: 'CAD',
+    });
+    return { ...s, matchProposal, craVerification };
+  });
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -247,7 +278,7 @@ export async function listReceipts(companyId: string, status?: string | null) {
     where: { companyId, ...(status && status !== 'all' ? { status: status as ReceiptStatus } : {}) },
     orderBy: { createdAt: 'desc' },
     take: 200,
-    include: { suggestedCategory: { select: { code: true } } },
+    include: { suggestedCategory: { select: { code: true, name: true, gifiCode: true } } },
   });
   return withMatchStates(companyId, rows, rows.map(serializeReceipt));
 }
@@ -255,7 +286,7 @@ export async function listReceipts(companyId: string, status?: string | null) {
 export async function getReceipt(companyId: string, id: string) {
   const receipt = await db.receipt.findFirst({
     where: { id, companyId },
-    include: { suggestedCategory: { select: { code: true } } },
+    include: { suggestedCategory: { select: { code: true, name: true, gifiCode: true } } },
   });
   if (!receipt) return null;
   const [enriched] = await withMatchStates(companyId, [receipt], [serializeReceipt(receipt)]);

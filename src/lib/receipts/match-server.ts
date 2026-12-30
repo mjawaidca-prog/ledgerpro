@@ -11,13 +11,28 @@
  */
 
 import { db } from '@/lib/db';
-import { proposeReceiptMatches, type ReceiptMatchCandidate, type ReceiptMatchProposal } from './match';
+import {
+  proposeReceiptMatches,
+  type ReceiptMatchCandidate,
+  type ReceiptMatchKind,
+  type ReceiptMatchProposal,
+} from './match';
+import { parseReceiptCurrency } from './parse';
 
 const DAY_MS = 86400000;
 
 /** Receipt anchor for the candidate window: OCR date, else arrival. */
 function anchorOf(r: { ocrDate: Date | null; createdAt: Date }): Date {
   return r.ocrDate ?? r.createdAt;
+}
+
+function receiptCurrencyOf(r: any): string | null {
+  const fromFields =
+    r?.extractionFields && typeof r.extractionFields === 'object'
+      ? (r.extractionFields as any)?.currency?.value
+      : null;
+  if (typeof fromFields === 'string' && fromFields.trim()) return fromFields.trim().toUpperCase();
+  return typeof r?.ocrRawText === 'string' ? parseReceiptCurrency(r.ocrRawText) : null;
 }
 
 async function loadCandidates(
@@ -35,7 +50,7 @@ async function loadCandidates(
     },
     orderBy: { date: 'desc' },
     take: 200,
-    include: { account: { select: { name: true } } },
+    include: { account: { select: { name: true, currency: true } } },
   });
   return rows.map((t) => ({
     id: t.id,
@@ -44,6 +59,7 @@ async function loadCandidates(
     merchant: t.merchant,
     amount: Number(t.amount),
     accountName: t.account?.name ?? null,
+    currency: t.currency || t.account?.currency || 'CAD',
   }));
 }
 
@@ -85,6 +101,8 @@ export async function loadReceiptMatchProposals(
       total: Number(receipt.ocrTotal),
       date: receipt.ocrDate ? receipt.ocrDate.toISOString().slice(0, 10) : null,
       merchant: receipt.ocrMerchant ?? null,
+      currency: receiptCurrencyOf(receipt),
+      rawText: receipt.ocrRawText ?? null,
     },
     candidates,
     rejectedIds: await rejectedIdsFor(companyId, receiptId),
@@ -118,6 +136,9 @@ export type ReceiptMatchState =
   | {
       state: 'proposed';
       transactionId: string;
+      matchKind?: ReceiptMatchKind;
+      tipAmount?: number | null;
+      impliedFxRate?: number | null;
       score: number;
       confidence: number;
       tier: 'high' | 'likely';
@@ -168,6 +189,8 @@ export async function matchStatesForReceipts(
         total: Number(r.ocrTotal),
         date: r.ocrDate ? r.ocrDate.toISOString().slice(0, 10) : null,
         merchant: r.ocrMerchant ?? null,
+        currency: receiptCurrencyOf(r),
+        rawText: r.ocrRawText ?? null,
       },
       candidates,
       rejectedIds: rejectedByReceipt.get(r.id) ?? new Set<string>(),
@@ -178,6 +201,9 @@ export async function matchStatesForReceipts(
       states.set(r.id, {
         state: 'proposed',
         transactionId: best.transactionId,
+        matchKind: best.matchKind,
+        tipAmount: best.tipAmount ?? null,
+        impliedFxRate: best.impliedFxRate ?? null,
         score: best.score,
         confidence: best.confidence,
         tier: best.tier,

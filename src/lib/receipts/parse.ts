@@ -21,6 +21,16 @@ export interface ParsedReceipt {
   taxAmount: number | null;
   /** Only the GST/HST portion, when an explicit GST/HST line was found. */
   gstHstAmount: number | null;
+  /** Non-recoverable provincial PST / RST portion (BC/SK/MB), when found. */
+  pstRstAmount?: number | null;
+  /** Recoverable Quebec QST / TVQ portion, when found. */
+  qstAmount?: number | null;
+  /** Explicit tip / gratuity line on the receipt, when found. */
+  tipAmount?: number | null;
+  /** Canonical CRA GST/HST registration number (9 digits + RT + 4 digits), when found. */
+  gstHstNumber?: string | null;
+  /** Explicit receipt currency cue ('CAD' | 'USD'), when detected. */
+  currency?: 'CAD' | 'USD' | null;
   /** 0–1 weighted share of the key fields found (merchant/date/total/tax). */
   confidence: number;
 }
@@ -82,6 +92,26 @@ export function parseReceiptDate(text: string): string | null {
   return null;
 }
 
+/**
+ * Extract a Canadian CRA GST/HST registration number (9-digit Business Number
+ * + "RT" + 4-digit program account, e.g., "123456789RT0001") from receipt text.
+ */
+export function parseCraGstHstNumber(text: string): string | null {
+  if (!text) return null;
+  const m = text.match(/\b((?:\d[\s-]?){8}\d)\s*RT\s*(\d{4})\b/i);
+  if (!m) return null;
+  const bn = m[1].replace(/[\s-]+/g, '');
+  if (bn.length !== 9) return null;
+  return `${bn}RT${m[2]}`;
+}
+
+export function parseReceiptCurrency(text: string): 'CAD' | 'USD' | null {
+  if (!text) return null;
+  if (/\b(USD|US\$|U\.S\.\s*DOLLARS?)\b/i.test(text)) return 'USD';
+  if (/\b(CAD|CDN\$|CA\$)\b/i.test(text)) return 'CAD';
+  return null;
+}
+
 const MERCHANT_SKIP = /^(receipt|invoice|tax invoice|sales receipt|customer copy|merchant copy|order|welcome|thank)/i;
 
 export function parseReceiptMerchant(lines: string[]): string | null {
@@ -101,6 +131,10 @@ const SUBTOTAL_RE = /sub\s*-?\s*total/i;
 const TOTAL_RE = /(grand\s*total|total\s*due|amount\s*due|balance\s*due|^total\b|\btotal\s*:)/i;
 const TAX_LABEL_RE = /\b(GST|HST|PST|QST|RST|TPS|TVQ)\b/i;
 const GST_HST_RE = /\b(GST|HST|TPS)\b/i;
+const PST_RST_RE = /\b(PST|RST)\b/i;
+const QST_RE = /\b(QST|TVQ)\b/i;
+const TIP_RE = /\b(tip|gratuity|pourboire)\b/i;
+const REG_NUM_LINE_RE = /(#|\breg(?:istration)?\b|\bbn\b|(?:\d[\s-]?){8}\d\s*RT\s*\d{4})/i;
 
 export function parseReceiptText(text: string): ParsedReceipt {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -111,6 +145,11 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let taxLines = 0;
   let gstHst = 0;
   let gstHstLines = 0;
+  let pstRst = 0;
+  let pstRstLines = 0;
+  let qst = 0;
+  let qstLines = 0;
+  let tipAmount: number | null = null;
   let largest: number | null = null;
 
   for (const line of lines) {
@@ -121,12 +160,22 @@ export function parseReceiptText(text: string): ParsedReceipt {
       if (amount !== null) subtotal = amount;
       continue;
     }
-    if (TAX_LABEL_RE.test(line) && amount !== null && !/#/.test(line)) {
+    if (TIP_RE.test(line) && amount !== null) {
+      tipAmount = round2((tipAmount ?? 0) + amount);
+      continue;
+    }
+    if (TAX_LABEL_RE.test(line) && amount !== null && !REG_NUM_LINE_RE.test(line)) {
       taxSum += amount;
       taxLines += 1;
       if (GST_HST_RE.test(line)) {
         gstHst += amount;
         gstHstLines += 1;
+      } else if (PST_RST_RE.test(line)) {
+        pstRst += amount;
+        pstRstLines += 1;
+      } else if (QST_RE.test(line)) {
+        qst += amount;
+        qstLines += 1;
       }
       continue;
     }
@@ -139,10 +188,15 @@ export function parseReceiptText(text: string): ParsedReceipt {
 
   let taxAmount: number | null = null;
   if (taxLines > 0) taxAmount = round2(taxSum);
-  else if (subtotal !== null && total !== null && total > subtotal) taxAmount = round2(total - subtotal);
+  else if (subtotal !== null && total !== null && total > subtotal) {
+    const diff = round2(total - subtotal - (tipAmount ?? 0));
+    if (diff > 0) taxAmount = diff;
+  }
 
   const merchant = parseReceiptMerchant(lines);
   const date = parseReceiptDate(text);
+  const gstHstNumber = parseCraGstHstNumber(text);
+  const currency = parseReceiptCurrency(text);
 
   const confidence =
     (merchant ? 0.25 : 0) + (date ? 0.25 : 0) + (total !== null ? 0.35 : 0) + (taxAmount !== null ? 0.15 : 0);
@@ -154,6 +208,11 @@ export function parseReceiptText(text: string): ParsedReceipt {
     subtotal,
     taxAmount,
     gstHstAmount: gstHstLines > 0 ? round2(gstHst) : null,
+    pstRstAmount: pstRstLines > 0 ? round2(pstRst) : null,
+    qstAmount: qstLines > 0 ? round2(qst) : null,
+    tipAmount,
+    gstHstNumber,
+    currency,
     confidence: round2(confidence),
   };
 }
