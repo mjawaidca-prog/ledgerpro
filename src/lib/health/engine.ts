@@ -24,6 +24,14 @@
  * the flag returns for a fresh look.
  */
 
+import { detectRobustPayeeOutliers } from './seasonal-outlier';
+import {
+  evaluateCanadianTaxRadar,
+  type HealthTaxLineFact,
+} from './canadian-tax-radar';
+
+export type { HealthTaxLineFact } from './canadian-tax-radar';
+
 // ─── Thresholds ─────────────────────────────────────────────────────
 
 /** Two payments to the same payee for the same amount this close
@@ -143,6 +151,11 @@ export interface HealthFacts {
     registrationPresent: boolean;
     unfiledPeriods: { start: string; end: string }[];
   };
+  /** Optional Canadian tax compliance facts (bank splits & invoices with tax metadata). */
+  taxAudit?: {
+    companyProvince: string | null;
+    lines: HealthTaxLineFact[];
+  };
 }
 
 // ─── Flags (judgements out) ─────────────────────────────────────────
@@ -160,7 +173,10 @@ export type HealthRuleId =
   | 'bank_reconciliation_stale'
   | 'loan_proof_difference'
   | 'shareholder_deadline'
-  | 'gst_period_unfiled';
+  | 'gst_period_unfiled'
+  | 'meals_itc_overclaim'
+  | 'tax_province_mismatch'
+  | 'pst_claimed_recoverable';
 
 export interface HealthFlag {
   fingerprint: string;
@@ -237,12 +253,6 @@ export function fnv1a(s: string): string {
 
 export function fingerprint(ruleId: HealthRuleId, stableKey: string): string {
   return `${ruleId}:${fnv1a(stableKey)}`;
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
 /** Split a date-sorted list into clusters where neighbours are ≤ windowDays apart. */
@@ -377,33 +387,34 @@ function outlierFlags(f: HealthFacts): HealthFlag[] {
   }
   const found: { flag: HealthFlag; amountCents: number }[] = [];
   for (const group of byPayee.values()) {
-    if (group.length < OUTLIER_MIN_PAYMENTS) continue;
-    const med = median(group.map((p) => p.amountCents));
-    if (med <= 0) continue;
-    for (const p of group) {
-      if (p.amountCents >= OUTLIER_MULTIPLE * med && p.amountCents >= OUTLIER_MIN_CENTS) {
-        found.push({
-          amountCents: p.amountCents,
-          flag: {
+    const hits = detectRobustPayeeOutliers(group, {
+      minPayments: OUTLIER_MIN_PAYMENTS,
+      minMultiple: OUTLIER_MULTIPLE,
+      minAmountCents: OUTLIER_MIN_CENTS,
+    });
+    for (const hit of hits) {
+      const p = hit.payment;
+      found.push({
+        amountCents: p.amountCents,
+        flag: {
           fingerprint: fingerprint('amount_outlier', p.id),
           ruleId: 'amount_outlier',
           checkId: 'amount_outliers',
           severity: 'look',
           title: `Unusually large payment — ${p.payee}`,
           detail:
-            `${p.payee} usually receives about ${moneyCents(med)} (the median of ${group.length} payments). ` +
-            `The payment of ${moneyCents(p.amountCents)} on ${p.date} is ${(p.amountCents / med).toFixed(1)}× that — ` +
+            `${p.payee} usually receives about ${moneyCents(hit.medianCents)} (the median of ${hit.groupSize} payments). ` +
+            `The payment of ${moneyCents(p.amountCents)} on ${p.date} is ${hit.multiple.toFixed(1)}× that — ` +
             `worth confirming it is the right amount to the right payee.`,
           figures: [
             { label: 'Payment', value: moneyCents(p.amountCents) },
-            { label: 'Usual (median)', value: moneyCents(med) },
+            { label: 'Usual (median)', value: moneyCents(hit.medianCents) },
             { label: 'Date', value: p.date },
           ],
           items: [`${p.date} — ${moneyCents(p.amountCents)} from ${p.accountName} — ${p.description}`],
           href: '/banking',
-          },
-        });
-      }
+        },
+      });
     }
   }
   return found
@@ -775,6 +786,28 @@ export function evaluateHealth(facts: HealthFacts): HealthReport {
         ? 'Every ended GST/HST period has a filing recorded.'
         : 'No GST/HST registration on file — there is nothing to file.',
       gstFlags(facts)
+    ),
+    makeCheck(
+      'canadian_tax_compliance',
+      'Canadian tax & ITC compliance',
+      'No 50% meals ITC overclaims, non-recoverable PST/RST ITC claims, or inter-provincial rate mismatches found.',
+      facts.taxAudit
+        ? evaluateCanadianTaxRadar(
+            facts.taxAudit.lines,
+            facts.taxAudit.companyProvince,
+            MAX_FLAGS_PER_DETECTOR,
+          ).map((finding) => ({
+            fingerprint: fingerprint(finding.ruleId, finding.stableKey),
+            ruleId: finding.ruleId,
+            checkId: 'canadian_tax_compliance',
+            severity: finding.severity,
+            title: finding.title,
+            detail: finding.detail,
+            figures: finding.figures,
+            items: finding.items,
+            href: finding.href,
+          }))
+        : []
     ),
   ];
   return { asOf: facts.asOf, checks, summary: summarize(checks) };

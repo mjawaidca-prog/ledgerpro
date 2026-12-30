@@ -473,17 +473,17 @@ describe('dismissal partition', () => {
 // ── Summary aggregation ──────────────────────────────────────────────
 
 describe('health summary', () => {
-  it('counts severities and healthy checks across all ten checks', () => {
+  it('counts severities and healthy checks across all eleven checks', () => {
     const facts = baseFacts();
     facts.payments = [payment({ date: '2026-09-10' }), payment({ date: '2026-09-12' })]; // 1 attention
     facts.gst.unfiledPeriods = [{ start: '2026-09-01', end: '2026-09-30' }]; // 1 look
     const report = evaluateHealth(facts);
-    expect(report.checks).toHaveLength(10);
+    expect(report.checks).toHaveLength(11);
     expect(report.summary).toEqual({
       attention: 1,
       look: 1,
-      healthyChecks: 8,
-      totalChecks: 10,
+      healthyChecks: 9,
+      totalChecks: 11,
       overall: 'attention',
     });
   });
@@ -491,7 +491,7 @@ describe('health summary', () => {
   it('reports a clean set of books as fully healthy', () => {
     const report = evaluateHealth(baseFacts());
     expect(report.summary.overall).toBe('healthy');
-    expect(report.summary.healthyChecks).toBe(10);
+    expect(report.summary.healthyChecks).toBe(11);
     expect(report.checks.every((c) => c.status === 'healthy')).toBe(true);
   });
 });

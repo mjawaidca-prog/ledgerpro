@@ -24,7 +24,7 @@
     "test:unit": "jest --verbose --runInBand --testPathIgnorePatterns=/__tests__/api.test.ts",
     "test:integration": "jest __tests__/api.test.ts --verbose --runInBand",
     "test:critical": "jest __tests__/critical-flows.test.ts --verbose",
-    "bench:rnd": "npx tsx scripts/bench-recon.ts && npx tsx scripts/bench-categorization.ts"
+    "bench:rnd": "npx tsx scripts/bench-recon.ts && npx tsx scripts/bench-categorization.ts && npx tsx scripts/bench-health-anomalies.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^1.5.0",

@@ -37,6 +37,7 @@ import {
   type HealthDismissal,
   type HealthFacts,
   type HealthReport,
+  type HealthTaxLineFact,
 } from './engine';
 
 /** Payments / journal lines / volumes are judged over the last 12 months. */
@@ -114,7 +115,7 @@ export async function assembleBooksHealth(
 
   const company = await db.company.findUnique({
     where: { id: companyId },
-    select: { name: true, fiscalYearStart: true, firstFiscalYearEnd: true },
+    select: { name: true, province: true, fiscalYearStart: true, firstFiscalYearEnd: true },
   });
   if (!company) throw new Error('Company not found');
 
@@ -228,18 +229,22 @@ export async function assembleBooksHealth(
       amountHome: true,
       categoryId: true,
       status: true,
+      splits: true,
     },
     orderBy: { date: 'asc' },
   });
+  const accountByCode = new Map(activeAccounts.map((a) => [a.code, a]));
   const payments: HealthFacts['payments'] = [];
   const uncategorized: HealthFacts['uncategorized'] = [];
+  const taxAuditLines: HealthTaxLineFact[] = [];
   for (const t of transactions) {
     const homeCents = toCents(Number(t.amountHome ?? t.amount));
+    const ymd = dateToYmd(t.date);
     if (homeCents < 0) {
       const payee = t.merchant || t.payeeGuess || t.description;
       payments.push({
         id: t.id,
-        date: dateToYmd(t.date),
+        date: ymd,
         payee,
         description: t.description,
         amountCents: -homeCents,
@@ -249,9 +254,42 @@ export async function assembleBooksHealth(
     if (t.status === 'toreview' && !t.categoryId) {
       uncategorized.push({
         id: t.id,
-        date: dateToYmd(t.date),
+        date: ymd,
         description: t.description,
         amountCents: homeCents,
+      });
+    }
+    if (Array.isArray(t.splits)) {
+      const direction: 'purchase' | 'sale' = homeCents < 0 ? 'purchase' : 'sale';
+      t.splits.forEach((rawSplit, idx) => {
+        if (!rawSplit || typeof rawSplit !== 'object') return;
+        const s = rawSplit as Record<string, unknown>;
+        const amountNum = Number(s.amount ?? 0);
+        if (!Number.isFinite(amountNum) || amountNum <= 0) return;
+        const hasTaxSignal = Boolean(s.taxProvince || s.taxCode || Number(s.taxRate ?? 0) > 0);
+        if (!hasTaxSignal) return;
+        const catCode = typeof s.categoryCode === 'string' ? s.categoryCode : null;
+        const coa = catCode ? accountByCode.get(catCode) : undefined;
+        taxAuditLines.push({
+          id: `${t.id}:${idx}`,
+          sourceKind: 'bank_split',
+          date: ymd,
+          description: t.description,
+          direction,
+          amountCents: Math.round(Math.abs(amountNum) * 100),
+          categoryCode: catCode,
+          categoryName: coa?.name ?? null,
+          gifiCode: coa?.gifiCode ?? null,
+          taxProvince: typeof s.taxProvince === 'string' ? s.taxProvince : null,
+          taxCode: typeof s.taxCode === 'string' ? s.taxCode : null,
+          taxRatePct: s.taxRate !== null && s.taxRate !== undefined && Number.isFinite(Number(s.taxRate)) ? Number(s.taxRate) : null,
+          taxInclusive: Boolean(s.taxInclusive),
+          taxRecoverable: s.taxRecoverable === undefined ? true : Boolean(s.taxRecoverable),
+          taxRecoveryPercent:
+            s.taxRecoveryPercent !== null && s.taxRecoveryPercent !== undefined && Number.isFinite(Number(s.taxRecoveryPercent))
+              ? Number(s.taxRecoveryPercent)
+              : null,
+        });
       });
     }
   }
@@ -364,6 +402,10 @@ export async function assembleBooksHealth(
     bankAccounts,
     loans: loanFacts,
     gst,
+    taxAudit: {
+      companyProvince: company.province ?? null,
+      lines: taxAuditLines,
+    },
   };
 
   const dismissals = new Map<string, HealthDismissal>(
