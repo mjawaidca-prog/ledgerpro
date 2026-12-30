@@ -4,6 +4,8 @@ import { requireCompany, auditLog, closedPeriodGuard, accountLockedGuard } from 
 import { db } from '@/lib/db';
 import { resolveRate } from '@/lib/fx/rate';
 import { postInvoicePayment, postBillPayment, postJournalEntry } from '@/lib/journal';
+import { postLoanPayment } from '@/lib/loans/server';
+import { toCents } from '@/lib/loans/engine';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +14,8 @@ export const dynamic = 'force-dynamic';
  * open documents and post the payments. Σ doc amounts must equal |tx.amount|
  * to the cent (or holdRemainder posts the excess as a payment on account,
  * or explicit `fee` records a netted merchant/wire fee deducted from an
- * inflow deposit: DR Bank/Merchant Fees, CR Bank).
+ * inflow deposit: DR Bank/Merchant Fees, CR Bank, or explicit `loanPayment`
+ * posts a balanced Principal/Interest split via postLoanPayment).
  * FX documents route through the FX settlement engine.
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
@@ -23,6 +26,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const body = await req.json();
     const docs: { type: 'invoice' | 'bill'; id: string; amount: number }[] = Array.isArray(body.docs) ? body.docs : [];
     const holdRemainder = Boolean(body.holdRemainder);
+    const loanPaymentInput =
+      body.loanPayment && typeof body.loanPayment === 'object' && typeof body.loanPayment.loanPaymentId === 'string' && body.loanPayment.loanPaymentId.trim()
+        ? { loanPaymentId: body.loanPayment.loanPaymentId.trim() }
+        : null;
     const feeInput =
       body.fee && typeof body.fee === 'object' && Number(body.fee.amount) > 0
         ? {
@@ -49,6 +56,73 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     const docTotal = docs.reduce((s, d) => s + Number(d.amount), 0);
     const rowAmount = Math.abs(Number(tx.amount));
+
+    if (loanPaymentInput) {
+      if (Number(tx.amount) >= 0) {
+        return NextResponse.json(
+          { error: 'Loan payment matching applies only to bank outflow withdrawals.' },
+          { status: 400 }
+        );
+      }
+      if (!tx.account?.glAccountCode) {
+        return NextResponse.json(
+          { error: 'This bank account has no GL account mapped — link one in Banking before posting a loan split.' },
+          { status: 400 }
+        );
+      }
+      const posted = await postLoanPayment(companyId, loanPaymentInput.loanPaymentId, userId ?? undefined, {
+        actualAmountCents: toCents(rowAmount),
+        actualDate: tx.date.toISOString().slice(0, 10),
+        paymentAccountCodeOverride: tx.account.glAccountCode,
+      });
+
+      await db.transaction.update({
+        where: { id: params.id },
+        data: {
+          status: 'reconciled',
+          matchRef: posted.journalEntryId,
+          matchedDocs: [
+            {
+              type: 'loan_payment',
+              id: loanPaymentInput.loanPaymentId,
+              amount: rowAmount,
+              principal: Math.round(posted.principalCents) / 100,
+              interest: Math.round(posted.interestCents) / 100,
+            },
+          ] as any,
+        },
+      });
+
+      await auditLog(
+        companyId,
+        userId,
+        'bank_transaction.match_loan_payment',
+        'transaction',
+        params.id,
+        undefined,
+        {
+          loanPaymentId: loanPaymentInput.loanPaymentId,
+          journalEntryId: posted.journalEntryId,
+          principalCents: posted.principalCents,
+          interestCents: posted.interestCents,
+          paidOff: posted.paidOff,
+        },
+      );
+
+      return NextResponse.json({
+        data: {
+          matched: 1,
+          entries: [posted.journalEntryId],
+          loanPayment: {
+            loanPaymentId: loanPaymentInput.loanPaymentId,
+            principal: Math.round(posted.principalCents) / 100,
+            interest: Math.round(posted.interestCents) / 100,
+            closingBalance: Math.round(posted.closingBalanceCents) / 100,
+            paidOff: posted.paidOff,
+          },
+        },
+      });
+    }
 
     let feeAccountCode: string | null = null;
     if (feeInput) {

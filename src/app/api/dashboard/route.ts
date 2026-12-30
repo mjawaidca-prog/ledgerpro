@@ -207,7 +207,7 @@ export async function GET(req: NextRequest) {
       .reduce((s, i) => s + Number(i.total) - Number(i.paidAmount), 0);
 
     const totalCash = bankAccounts
-      .filter(a => a.kind !== 'creditcard')
+      .filter(a => a.kind !== 'creditcard' && a.kind !== 'loan')
       .reduce((s, a) => s + (financialAccountBalances[a.id] ?? 0), 0);
     // Credit card GL balances are positive (liability, amount owed) — no sign
     // flip needed here or at display time.

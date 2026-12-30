@@ -22,7 +22,7 @@ import {
   ArrowLeft, Landmark, RefreshCw, Settings2, Unplug, Loader2, CircleAlert, Check,
 } from 'lucide-react';
 import {
-  initialMapping, isUnmapped, needsMapping, skippedSyncMessage, takenGlIds, validateMapping,
+  initialMapping, isGlAccountCompatibleWithPlaidSubtype, isUnmapped, needsMapping, skippedSyncMessage, takenGlIds, validateMapping,
 } from '@/lib/bank-feed/mapping-ui';
 
 const PLAID_LINK_SRC = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js';
@@ -190,8 +190,9 @@ export default function BankFeedsPage() {
   }
 
   function bestGuessGlId(account: ConnectionAccount): string {
-    const isCredit = /credit/i.test(account.subtype);
-    const matches = glAccounts.filter((g) => g.currency === account.currency && (isCredit ? g.kind === 'creditcard' : g.kind !== 'creditcard'));
+    const matches = glAccounts.filter(
+      (g) => g.currency === account.currency && isGlAccountCompatibleWithPlaidSubtype(account.subtype, g.kind),
+    );
     return matches[0]?.id ?? '';
   }
 
@@ -425,7 +426,6 @@ export default function BankFeedsPage() {
               <div className="space-y-3">
                 {pendingConnection.accounts.map((a) => {
                   const m = mapping[a.providerAccountId] ?? { feeding: a.isFeeding, glId: '' };
-                  const isCredit = /credit/i.test(a.subtype);
                   return (
                     <div key={a.providerAccountId} className={`flex items-center gap-3 rounded border px-3 py-2 ${m.feeding ? '' : 'bg-[var(--surface-3)] opacity-70'}`}>
                       <input
@@ -447,7 +447,7 @@ export default function BankFeedsPage() {
                           onChange={(e) => setMapping({ ...mapping, [a.providerAccountId]: { ...m, glId: e.target.value } })}
                         >
                           <option value="">Link a ledger account…</option>
-                          {glAccounts.filter((g) => g.currency === a.currency && (isCredit ? g.kind === 'creditcard' : g.kind !== 'creditcard')).map((g) => (
+                          {glAccounts.filter((g) => g.currency === a.currency && isGlAccountCompatibleWithPlaidSubtype(a.subtype, g.kind)).map((g) => (
                             <option key={g.id} value={g.id} disabled={takenGlIds(mapping, a.providerAccountId).has(g.id)}>
                               {g.name}{takenGlIds(mapping, a.providerAccountId).has(g.id) ? ' (already linked above)' : ''}
                             </option>

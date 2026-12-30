@@ -259,7 +259,7 @@ export async function postLoanPayment(
   companyId: string,
   paymentId: string,
   userId: string | undefined,
-  opts?: { actualAmountCents?: number; actualDate?: string }
+  opts?: { actualAmountCents?: number; actualDate?: string; paymentAccountCodeOverride?: string | null }
 ): Promise<PostLoanPaymentResult> {
   return db.$transaction(async (tx) => {
     const payment = await tx.loanPayment.findFirst({
@@ -272,7 +272,8 @@ export async function postLoanPayment(
     if (payment.status !== 'scheduled') {
       throw new Error(`This payment is already ${payment.status} — it cannot be posted again.`);
     }
-    if (!loan.paymentAccountCode) {
+    const effectivePaymentAccountCode = opts?.paymentAccountCodeOverride || loan.paymentAccountCode;
+    if (!effectivePaymentAccountCode) {
       throw new Error('This loan has no bank account mapped — set the account payments come from first.');
     }
 
@@ -285,7 +286,7 @@ export async function postLoanPayment(
     const lines = buildSplitJournalLines({
       loanAccountCode: loan.loanAccountCode,
       interestAccountCode: loan.interestAccountCode,
-      paymentAccountCode: loan.paymentAccountCode,
+      paymentAccountCode: effectivePaymentAccountCode,
       principalCents: split.principalCents,
       interestCents: split.interestCents,
       description,

@@ -90,7 +90,7 @@ export const DEFAULT_CHART_OF_ACCOUNTS: readonly DefaultChartAccount[] = [
   { code: '6990', name: 'Miscellaneous Expense', type: 'expense', detailType: 'Other expense' },
 ];
 
-export const FINANCIAL_ACCOUNT_KINDS = ['checking', 'savings', 'creditcard', 'payoutclearing', 'cash'] as const;
+export const FINANCIAL_ACCOUNT_KINDS = ['checking', 'savings', 'creditcard', 'payoutclearing', 'cash', 'loan'] as const;
 export type FinancialAccountKind = (typeof FINANCIAL_ACCOUNT_KINDS)[number];
 
 type ChartAccountClient = Pick<typeof db, 'chartOfAccount'>;
@@ -246,6 +246,7 @@ export async function getDefaultFinancialAccountGlCode(
     creditcard: ['2110', '2000'],
     payoutclearing: ['1030', '1010', '1000'],
     cash: ['1040', '1000'],
+    loan: ['2510', '2500', '2520'],
   };
   const preferredCodes = preferredCodesByKind[kind];
   const preferredAccounts = await client.chartOfAccount.findMany({
@@ -263,7 +264,7 @@ export async function getDefaultFinancialAccountGlCode(
     where: {
       companyId,
       active: true,
-      type: kind === 'creditcard' ? 'liability' : 'asset',
+      type: kind === 'creditcard' || kind === 'loan' ? 'liability' : 'asset',
     },
     orderBy: { code: 'asc' },
     select: { code: true },

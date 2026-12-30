@@ -26,9 +26,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         ? 'split'
         : body.kind === 'netted_fee'
           ? 'netted_fee'
-          : body.kind === 'doc_remainder'
-            ? 'doc_remainder'
-            : 'single';
+          : body.kind === 'loan_payment'
+            ? 'loan_payment'
+            : body.kind === 'doc_remainder'
+              ? 'doc_remainder'
+              : 'single';
     const targets: { type: string; id: string; ref?: string | null }[] = Array.isArray(body.targets)
       ? body.targets.filter((t: any) => t && typeof t.type === 'string' && typeof t.id === 'string')
       : [];

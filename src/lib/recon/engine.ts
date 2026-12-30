@@ -33,6 +33,11 @@ import {
 } from './memory';
 import { findExactSubsets } from './subset-solver';
 import { detectProcessorSignal, findNettedFeeSubsets } from './fee-solver';
+import {
+  matchLoanPayments,
+  type LoanPaymentScheduleCandidate,
+  type LoanSplitBreakdown,
+} from '@/lib/loans/feed-matcher';
 
 export interface ReconBankRow {
   id: string;
@@ -60,7 +65,7 @@ export interface MatchTarget {
   amount: number;
 }
 
-export type ProposalKind = 'single' | 'split' | 'netted_fee' | 'doc_remainder';
+export type ProposalKind = 'single' | 'loan_payment' | 'split' | 'netted_fee' | 'doc_remainder';
 
 export interface FeeBreakdown {
   grossAmount: number;
@@ -78,6 +83,8 @@ export interface MatchProposal {
   remainder: number;
   /** Structured merchant-fee / FX-spread breakdown for netted_fee proposals. */
   feeBreakdown?: FeeBreakdown;
+  /** Structured principal/interest split breakdown for loan_payment proposals. */
+  loanBreakdown?: LoanSplitBreakdown;
   score: number;
   confidence: number; // 0–1, mirrors score
   tier: 'high' | 'likely';
@@ -88,6 +95,10 @@ export interface ProposeInput {
   row: ReconBankRow;
   docs: OpenDocument[];
   entries: EntryCandidate[];
+  /** Active term-loan scheduled payments eligible for outflow auto-split matching. */
+  loanPayments?: LoanPaymentScheduleCandidate[];
+  /** GL code of the FinancialAccount this bank row belongs to, when mapped. */
+  bankAccountGlCode?: string | null;
   contacts: { id: string; name: string; companyName?: string | null }[];
   payeeKey: string | null;
   payeeDisplay: string; // human name for reasons ("Ford Credit")
@@ -126,7 +137,13 @@ function tokenOverlap(a: string, b: string): number {
   return hit / Math.max(ta.size, tb.size);
 }
 
-const KIND_ORDER: Record<ProposalKind, number> = { single: 0, split: 1, netted_fee: 2, doc_remainder: 3 };
+const KIND_ORDER: Record<ProposalKind, number> = {
+  single: 0,
+  loan_payment: 1,
+  split: 2,
+  netted_fee: 3,
+  doc_remainder: 4,
+};
 
 const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   loan: 'loan payments',
@@ -162,9 +179,11 @@ function memoryBoostFor(opts: {
     const label =
       opts.kind === 'journal'
         ? (JOURNAL_SOURCE_LABEL[opts.journalSource ?? ''] ?? 'journal entries')
-        : opts.kind === 'invoice'
-          ? `invoices from ${opts.contactName ?? 'this customer'}`
-          : `bills from ${opts.contactName ?? 'this vendor'}`;
+        : opts.kind === 'loan_payment'
+          ? 'loan payment splits'
+          : opts.kind === 'invoice'
+            ? `invoices from ${opts.contactName ?? 'this customer'}`
+            : `bills from ${opts.contactName ?? 'this vendor'}`;
     return {
       boost: 0.1,
       reason: `You matched the last ${run} '${payeeDisplay}' lines to ${label}`,
@@ -176,9 +195,11 @@ function memoryBoostFor(opts: {
     const label =
       opts.kind === 'journal'
         ? 'journal entries'
-        : opts.kind === 'invoice'
-          ? 'customer invoices'
-          : 'vendor bills';
+        : opts.kind === 'loan_payment'
+          ? 'loan payments'
+          : opts.kind === 'invoice'
+            ? 'customer invoices'
+            : 'vendor bills';
     return {
       boost: 0.05,
       reason: `'${payeeDisplay}' lines usually settle ${label} here (${kindCount} of ${memory.total})`,
@@ -498,6 +519,48 @@ export function proposeMatches(input: ProposeInput): MatchProposal[] {
       score,
       reasons,
     });
+  }
+
+  // ── Active term-loan scheduled payments (Principal / Interest auto-split) ──
+  if (row.amount < 0 && input.loanPayments && input.loanPayments.length > 0) {
+    const loanMatches = matchLoanPayments({
+      row: {
+        date: row.date,
+        description: row.description,
+        amount: row.amount,
+        payeeGuess: row.payeeGuess,
+        reference: row.reference,
+      },
+      bankAccountGlCode: input.bankAccountGlCode ?? null,
+      candidates: input.loanPayments,
+      rejectedSingles: input.rejectedSingles,
+    });
+    for (const lm of loanMatches) {
+      const mem = memoryBoostFor({
+        memory,
+        payeeDisplay: input.payeeDisplay,
+        kind: 'loan_payment',
+        contactId: null,
+        journalSource: 'loan',
+      });
+      const reasons = mem.reason ? [...lm.reasons, mem.reason] : lm.reasons;
+      push({
+        kind: 'loan_payment',
+        targets: [
+          {
+            type: 'loan_payment',
+            id: lm.candidate.loanPaymentId,
+            ref: `Loan Pmt #${lm.candidate.periodNumber}`,
+            contactName: lm.candidate.lenderName,
+            amount: lm.breakdown.actualAmount,
+          },
+        ],
+        remainder: 0,
+        loanBreakdown: lm.breakdown,
+        score: lm.score + mem.boost,
+        reasons,
+      });
+    }
   }
 
   proposals.sort((a, b) => {

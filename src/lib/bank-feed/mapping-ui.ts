@@ -90,3 +90,38 @@ export function skippedSyncMessage(accounts: MappableAccount[]): string {
   }
   return 'Sync did not start. Another sync may already be running, or this company may not have bank-feed pilot access yet. Retry in a few minutes.';
 }
+
+export type PlaidAccountCategory = 'credit' | 'loan' | 'depository';
+
+/**
+ * Canonical Plaid account subtype classifier shared by server validation
+ * (PATCH /api/plaid/connections/[id]/accounts) and the Feeds mapping UI.
+ * Prevents loan feeds (auto, commercial, mortgage, line of credit, student,
+ * equipment) from being forced into Cash/Checking or Credit Card accounts.
+ */
+export function classifyPlaidAccountSubtype(subtype: string): PlaidAccountCategory {
+  const s = (subtype || '').trim().toLowerCase();
+  if (/credit\s*card|paypal\s*credit|^credit$/i.test(s)) return 'credit';
+  if (/(loan|mortgage|line\s*of\s*credit|^auto$|commercial|student|home\s*equity|equipment|construction|overdraft)/i.test(s)) {
+    return 'loan';
+  }
+  if (/credit/i.test(s)) return 'credit';
+  return 'depository';
+}
+
+export function isGlAccountCompatibleWithPlaidSubtype(subtype: string, glKind: string): boolean {
+  const cat = classifyPlaidAccountSubtype(subtype);
+  if (cat === 'credit') return glKind === 'creditcard';
+  if (cat === 'loan') return glKind === 'loan';
+  return glKind !== 'creditcard' && glKind !== 'loan';
+}
+
+export function plaidSubtypeMismatchError(subtype: string, glKind: string): string | null {
+  if (isGlAccountCompatibleWithPlaidSubtype(subtype, glKind)) return null;
+  const cat = classifyPlaidAccountSubtype(subtype);
+  if (cat === 'credit') return 'A credit card must map to a Credit Card liability account.';
+  if (cat === 'loan') return 'A loan or line of credit must map to a Loan liability account (not Cash or Checking).';
+  if (glKind === 'creditcard') return 'A bank account must map to an asset account, not a credit card.';
+  if (glKind === 'loan') return 'A depository bank account must map to an asset account, not a loan account.';
+  return 'Account kind does not match this bank account type.';
+}

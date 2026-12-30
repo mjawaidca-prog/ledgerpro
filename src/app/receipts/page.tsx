@@ -88,6 +88,7 @@ const FIN_KIND_LABELS: Record<string, string> = {
   creditcard: 'Credit card',
   payoutclearing: 'Payout clearing',
   cash: 'Cash',
+  loan: 'Loan / Line of credit',
 };
 
 interface CoaRow {
