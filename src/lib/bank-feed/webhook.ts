@@ -9,6 +9,14 @@ import { db } from '@/lib/db';
 import { decryptToken } from '@/lib/bank-feed/crypto';
 import { getWebhookVerificationKey } from '@/lib/bank-feed/plaid-client';
 
+// Plaid verification keys rotate rarely, so cache each kid's JWK in-process
+// instead of calling Plaid on every webhook. 12h TTL bounds how long a
+// rotated/revoked key could be served from cache; a key Plaid reports as
+// expired (expired_at != null) is never cached or served, and any
+// verification failure evicts the entry so the next attempt re-fetches.
+const JWK_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const jwkCache = new Map<string, { jwk: object; fetchedAt: number }>();
+
 function decodeJwtHeader(token: string): { kid?: string; alg?: string } | null {
   try {
     const [header] = token.split('.');
@@ -16,6 +24,19 @@ function decodeJwtHeader(token: string): { kid?: string; alg?: string } | null {
   } catch {
     return null;
   }
+}
+
+async function getVerificationJwk(accessToken: string, kid: string): Promise<object | null> {
+  const cached = jwkCache.get(kid);
+  if (cached) {
+    const fresh = Date.now() - cached.fetchedAt < JWK_CACHE_TTL_MS;
+    if (fresh && (cached.jwk as any).expired_at == null) return cached.jwk;
+    jwkCache.delete(kid);
+  }
+  const key = await getWebhookVerificationKey(accessToken, kid);
+  if ((key as any).expired_at != null) return null;
+  jwkCache.set(kid, { jwk: key, fetchedAt: Date.now() });
+  return key;
 }
 
 /**
@@ -41,17 +62,29 @@ export async function verifyPlaidWebhook(opts: {
   if (!connection) return null;
 
   try {
-    const key = await getWebhookVerificationKey(decryptToken(connection.accessTokenEncrypted), kid);
+    const key = await getVerificationJwk(decryptToken(connection.accessTokenEncrypted), kid);
+    if (!key) return null;
     const jwk = key as unknown as Parameters<typeof importJWK>[0];
-    if ((key as any).expired_at != null) return null;
     const { payload } = await jwtVerify(opts.verificationHeader, await importJWK(jwk, 'ES256'), { algorithms: ['ES256'], maxTokenAge: '5 min', clockTolerance: 0 });
-    if (typeof payload.iat !== 'number' || payload.iat > Math.floor(Date.now() / 1000)) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > Math.floor(Date.now() / 1000)) {
+      jwkCache.delete(kid);
+      return null;
+    }
     const expected = payload.request_body_sha256;
-    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) return null;
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+      jwkCache.delete(kid);
+      return null;
+    }
     const actual = createHash('sha256').update(opts.rawBody, 'utf8').digest();
-    if (!timingSafeEqual(actual, Buffer.from(expected, 'hex'))) return null;
+    if (!timingSafeEqual(actual, Buffer.from(expected, 'hex'))) {
+      jwkCache.delete(kid);
+      return null;
+    }
     return { connectionId: connection.id };
   } catch {
+    // Includes jwtVerify/importJWK failures and Plaid fetch errors: drop any
+    // cached key so a rotated key is re-fetched on the next webhook.
+    jwkCache.delete(kid);
     return null;
   }
 }
