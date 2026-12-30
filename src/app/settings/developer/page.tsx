@@ -581,6 +581,85 @@ export default function DeveloperPage() {
             )}
           </CardBody>
         </Card>
+
+        {/* AI & MCP Integration Hub (Phase 5C) */}
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between gap-3 w-full">
+              <div>
+                <h2 className="text-base font-semibold">AI &amp; MCP Integration Hub (Read-Only)</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Connect AI assistants (Claude, Gemini, Cursor) or Nexvar Tax directly to your company’s deterministic GL math with verifiable journal proofs.
+                </p>
+              </div>
+              <a
+                href="/api/v1/openapi.json"
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs font-medium text-[var(--primary)] hover:underline shrink-0"
+              >
+                OpenAPI v1 JSON →
+              </a>
+            </div>
+          </CardHeader>
+          <CardBody className="space-y-3">
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {['ask_your_books', 'get_books_health', 'get_trial_balance', 'get_profit_and_loss', 'get_gifi_export'].map((tool) => (
+                <code
+                  key={tool}
+                  className="rounded-md bg-[var(--surface-2)] border border-[var(--border)] px-2 py-0.5 font-mono text-[11px]"
+                >
+                  {tool}
+                </code>
+              ))}
+            </div>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-xs font-medium text-[var(--text-strong)]">
+                  MCP HTTP Endpoint · JSON-RPC 2.0 (uses a <code className="font-mono">read</code> API key)
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://ledgerpro.nexvarlab.com';
+                    const snippet = JSON.stringify(
+                      {
+                        mcpServers: {
+                          ledgerpro: {
+                            url: `${origin}/api/v1/mcp`,
+                            headers: {
+                              Authorization: 'Bearer lp_live_YOUR_READ_ONLY_KEY',
+                            },
+                          },
+                        },
+                      },
+                      null,
+                      2,
+                    );
+                    navigator.clipboard?.writeText(snippet);
+                    setMessage({ type: 'success', text: 'Copied MCP client JSON config to clipboard.' });
+                  }}
+                >
+                  <Copy size={13} /> Copy MCP config
+                </Button>
+              </div>
+              <pre className="text-[11px] font-mono overflow-x-auto text-[var(--text-muted)] leading-relaxed">
+{`{
+  "mcpServers": {
+    "ledgerpro": {
+      "url": "https://ledgerpro.nexvarlab.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer lp_live_YOUR_READ_ONLY_KEY" }
+    }
+  }
+}`}
+              </pre>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Security guarantee: tenant scope is bound exclusively to the API key, zero write/mutation tools are exposed, and every <code className="font-mono">ask_your_books</code> answer carries deterministic GL proofs.
+            </p>
+          </CardBody>
+        </Card>
       </div>
     </AppShell>
   );
