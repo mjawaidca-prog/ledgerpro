@@ -28,7 +28,7 @@ export function Alert({ variant = 'info', title, className, children }: AlertPro
         variant === 'success' && 'bg-[var(--success-soft)] border-[var(--success-soft-border)] [&_.a-ico]:text-[var(--success)]',
         variant === 'danger'  && 'bg-[var(--danger-soft)] border-[var(--danger-soft-border)] [&_.a-ico]:text-[var(--danger)]',
         variant === 'warning' && 'bg-[var(--warning-soft)] border-[var(--warning-soft-border)] [&_.a-ico]:text-[var(--warning)]',
-        variant === 'info'    && 'bg-[var(--primary-soft)] border-[var(--primary-soft-border)] [&_.a-ico]:text-[var(--accent)]',
+        variant === 'info'    && 'bg-[var(--info-soft)] border-[var(--info-soft-border)] [&_.a-ico]:text-[var(--info)]',
         className
       )}
     >

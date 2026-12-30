@@ -8,7 +8,7 @@ import { IndustrySuggestionCard } from '@/components/dashboard/IndustrySuggestio
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/cn';
-import { money } from '@/lib/money';
+import { money, moneySigned } from '@/lib/money';
 import { format, formatDistanceToNow } from 'date-fns';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
@@ -244,8 +244,11 @@ export default function DashboardPage() {
             ))}
           </div>
 
-          {/* ── KPI Row — 5 colorful stat cards ── */}
-          <div className="grid grid-cols-5 gap-4 mb-5">
+          {/* ── KPI Row — responsive stat cards (5 or 6 when CC Debt is present) ── */}
+          <div className={cn(
+            'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-5',
+            d.kpis.totalCreditCardDebt !== 0 ? 'xl:grid-cols-6' : 'xl:grid-cols-5'
+          )}>
             {/* Revenue */}
             <button onClick={() => router.push('/reports/profit-loss')}
               className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#1f6feb]/30 transition-all relative overflow-hidden">
@@ -290,7 +293,7 @@ export default function DashboardPage() {
                 </div>
                 <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Net Income</span>
               </div>
-              <div className={cn('font-mono tabular-nums text-2xl font-bold tracking-tight', d.kpis.netIncome >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>{money(d.kpis.netIncome)}</div>
+              <div className={cn('font-mono tabular-nums text-2xl font-bold tracking-tight', d.kpis.netIncome >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>{moneySigned(d.kpis.netIncome)}</div>
               <div className={cn('flex items-center gap-1 mt-2 text-xs font-semibold', d.kpis.incomeChange !== null && d.kpis.incomeChange >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
                 {deltaText(d.kpis.incomeChange)}
                 <span className="text-[var(--text-faint)] font-normal">vs prior</span>
@@ -307,7 +310,7 @@ export default function DashboardPage() {
                 </div>
                 <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Cash</span>
               </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{money(d.kpis.totalCash)}</div>
+              <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{moneySigned(d.kpis.totalCash)}</div>
               <div className="flex items-center gap-1 mt-2 text-xs font-medium text-[var(--text-muted)]">
                 <span>{d.bankAccounts.length} account{d.bankAccounts.length !== 1 ? 's' : ''}</span>
                 {totalUnreconciled > 0 && (

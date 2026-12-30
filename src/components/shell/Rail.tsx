@@ -1,13 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { cn } from '@/lib/cn';
+import { isNavItemActive } from '@/lib/nav-active';
 import { CompanySwitcher } from './CompanySwitcher';
-import { signOut } from 'next-auth/react';
-import { clearActiveCompanyCookies } from '@/lib/active-company-cookies';
 import {
   LayoutDashboard,
   FileText,
@@ -16,9 +15,9 @@ import {
   Landmark,
   Wallet,
   BookOpen,
-  BarChart3, Scale,
+  BarChart3,
+  Scale,
   Users,
-  LogOut,
   Settings,
   Shield,
   ShieldCheck,
@@ -32,6 +31,12 @@ import {
   KeyRound,
   Camera,
   Calculator,
+  Sparkles,
+  FileCheck2,
+  ChevronDown,
+  ChevronRight,
+  Repeat,
+  type LucideIcon,
 } from 'lucide-react';
 
 interface RailProps {
@@ -46,54 +51,157 @@ interface RailProps {
   onCalculatorToggle?: () => void;
 }
 
-const mainNavItems = [
-  { href: '/dashboard',     label: 'Dashboard',          icon: LayoutDashboard },
-  { href: '/invoices',      label: 'Sales & Invoices',   icon: FileText },
-  { href: '/expenses',      label: 'Expenses',           icon: Receipt },
-  { href: '/banking',       label: 'Banking',            icon: Building2 },
-  { href: '/receipts',      label: 'Receipts',           icon: Camera },
-  { href: '/banking/feeds', label: 'Bank feeds',         icon: Landmark },
-  { href: '/journal',       label: 'Journal',            icon: FileText },
-  { href: '/payroll',       label: 'Payroll',            icon: Wallet },
-  { href: '/chart-of-accounts', label: 'Chart of Accounts', icon: BookOpen },
-  { href: '/reports',       label: 'Reports',            icon: BarChart3 },
-  { href: '/reports/books-health', label: 'Books Health', icon: HeartPulse },
-  { href: '/budgets',       label: 'Budgets',            icon: Target },
-  { href: '/loans',         label: 'Loans',              icon: CircleDollarSign },
-  { href: '/fixed-assets',  label: 'Fixed Assets',       icon: Factory },
-  { href: '/contacts',      label: 'Contacts',           icon: Users },
-  { href: '/intercompany',  label: 'Related Parties',    icon: ArrowLeftRight },
+interface NavItem {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+}
+
+interface NavSection {
+  id: string;
+  label: string;
+  items: NavItem[];
+}
+
+const navSections: NavSection[] = [
+  {
+    id: 'overview',
+    label: 'Overview',
+    items: [
+      { href: '/dashboard',            label: 'Dashboard',      icon: LayoutDashboard },
+      { href: '/reports/books-health', label: 'Books Health',   icon: HeartPulse },
+      { href: '/reports/ask-books',    label: 'Ask Your Books', icon: Sparkles },
+    ],
+  },
+  {
+    id: 'money',
+    label: 'Money In & Out',
+    items: [
+      { href: '/invoices',  label: 'Sales & Invoices', icon: FileText },
+      { href: '/expenses',  label: 'Expenses',         icon: Receipt },
+      { href: '/receipts',  label: 'Receipts',         icon: Camera },
+      { href: '/recurring', label: 'Recurring',        icon: Repeat },
+      { href: '/contacts',  label: 'Contacts',         icon: Users },
+    ],
+  },
+  {
+    id: 'banking',
+    label: 'Banking',
+    items: [
+      { href: '/banking',       label: 'Banking',    icon: Building2 },
+      { href: '/banking/feeds', label: 'Bank Feeds', icon: Landmark },
+    ],
+  },
+  {
+    id: 'accounting',
+    label: 'Accounting & Tax',
+    items: [
+      { href: '/journal',                label: 'Journal',           icon: FileText },
+      { href: '/chart-of-accounts',      label: 'Chart of Accounts', icon: BookOpen },
+      { href: '/reports',                label: 'Reports',           icon: BarChart3 },
+      { href: '/reports/gst-hst-return', label: 'GST/HST Return',    icon: FileCheck2 },
+      { href: '/loans',                  label: 'Loans',             icon: CircleDollarSign },
+      { href: '/fixed-assets',           label: 'Fixed Assets',      icon: Factory },
+      { href: '/budgets',                label: 'Budgets',           icon: Target },
+      { href: '/payroll',                label: 'Payroll',           icon: Wallet },
+    ],
+  },
+  {
+    id: 'multi-entity',
+    label: 'Multi-Entity',
+    items: [
+      { href: '/intercompany',         label: 'Related Parties', icon: ArrowLeftRight },
+      { href: '/reports/consolidated', label: 'Consolidated',    icon: Scale },
+    ],
+  },
 ];
 
-const settingsNavItems = [
-  { href: '/recurring',                label: 'Recurring',          icon: FileText },
-  { href: '/settings/categorization',  label: 'Categorization',     icon: Shield },
-  { href: '/settings',                 label: 'Company Settings',    icon: Settings },
-  { href: '/settings/tax',             label: 'Tax Setup',           icon: Receipt },
-  { href: '/settings/exchange-rates',  label: 'FX Rates',           icon: ArrowLeftRight },
-  { href: '/settings/period-close',    label: 'Period Close',       icon: Shield },
-  { href: '/settings/audit-log',       label: 'Audit Log',          icon: FileText },
-  { href: '/settings/developer',       label: 'Developer / API',    icon: KeyRound },
-  { href: '/settings/security',        label: 'Security',           icon: ShieldCheck },
+const settingsNavItems: NavItem[] = [
+  { href: '/settings',                label: 'Company Settings', icon: Settings },
+  { href: '/settings/tax',            label: 'Tax Setup',        icon: Receipt },
+  { href: '/settings/categorization', label: 'Categorization',   icon: Shield },
+  { href: '/settings/exchange-rates', label: 'FX Rates',         icon: ArrowLeftRight },
+  { href: '/settings/period-close',   label: 'Period Close',     icon: Shield },
+  { href: '/settings/audit-log',      label: 'Audit Log',        icon: FileText },
+  { href: '/settings/developer',      label: 'Developer / API',  icon: KeyRound },
+  { href: '/settings/security',       label: 'Security',         icon: ShieldCheck },
 ];
 
-export function Rail({ companyName, companyPlan, companyId, userName, userEmail, className, calculatorOpen, onCalculatorToggle }: RailProps) {
+// Cache /api/platform/me per signed-in user key so route transitions do not
+// re-issue a network probe on every page navigation.
+const platformAdminCache = new Map<string, boolean>();
+
+export function Rail({
+  companyName,
+  companyPlan: _companyPlan,
+  companyId,
+  userName,
+  userEmail,
+  className,
+  calculatorOpen,
+  onCalculatorToggle,
+}: RailProps) {
   const pathname = usePathname();
   const { data: session } = useSession();
-  const availableCompanies = (session?.user as any)?.availableCompanies || [];
+  const sessionUser = session?.user as { id?: string; email?: string | null; availableCompanies?: unknown[] } | undefined;
+  const availableCompanies = sessionUser?.availableCompanies || [];
   const isAccountant = availableCompanies.length > 1;
+  const userCacheKey = sessionUser?.id || sessionUser?.email || '';
+
   // Control Center link is visible ONLY to platform admins. The server is the
   // enforcement boundary (/api/platform/me returns 403 for everyone else,
   // including company owners/admins); this fetch is purely for visibility.
-  const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
-  useEffect(() => {
-    if (!session) { setIsPlatformAdmin(false); return; }
-    fetch('/api/platform/me').then((r) => setIsPlatformAdmin(r.ok)).catch(() => setIsPlatformAdmin(false));
-  }, [session]);
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState<boolean>(() =>
+    userCacheKey ? (platformAdminCache.get(userCacheKey) ?? false) : false
+  );
 
-  function renderLink(item: { href: string; label: string; icon: any }) {
+  useEffect(() => {
+    if (!userCacheKey) {
+      setIsPlatformAdmin(false);
+      return;
+    }
+    const cached = platformAdminCache.get(userCacheKey);
+    if (cached !== undefined) {
+      setIsPlatformAdmin(cached);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/platform/me')
+      .then((r) => {
+        const ok = r.ok;
+        platformAdminCache.set(userCacheKey, ok);
+        if (!cancelled) setIsPlatformAdmin(ok);
+      })
+      .catch(() => {
+        if (!cancelled) setIsPlatformAdmin(false);
+      });
+    return () => { cancelled = true; };
+  }, [userCacheKey]);
+
+  const isInSettings = Boolean(
+    pathname && (pathname === '/settings' || pathname.startsWith('/settings/') || pathname.startsWith('/control-center'))
+  );
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(isInSettings);
+
+  useEffect(() => {
+    if (isInSettings) setSettingsOpen(true);
+  }, [isInSettings]);
+
+  const allHrefs = useMemo(() => {
+    const hrefs: string[] = [];
+    for (const section of navSections) {
+      for (const item of section.items) hrefs.push(item.href);
+    }
+    if (isAccountant) hrefs.push('/accountant');
+    if (isPlatformAdmin) hrefs.push('/control-center');
+    for (const item of settingsNavItems) hrefs.push(item.href);
+    hrefs.push('/help');
+    return hrefs;
+  }, [isAccountant, isPlatformAdmin]);
+
+  function renderLink(item: NavItem) {
     const Icon = item.icon;
-    const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+    const isActive = isNavItemActive(pathname, item.href, allHrefs);
     return (
       <Link key={item.href} href={item.href} className={cn('nav-item', isActive && 'active')}>
         <Icon size={18} />
@@ -106,24 +214,46 @@ export function Rail({ companyName, companyPlan, companyId, userName, userEmail,
     <aside className={cn('rail', className)}>
       <CompanySwitcher activeCompanyId={companyId} activeCompanyName={companyName} />
 
-      <nav className="rail-nav">
-        {mainNavItems.map(renderLink)}
+      <nav className="rail-nav" aria-label="Main navigation">
+        {navSections.map((section) => {
+          const items =
+            section.id === 'multi-entity' && isAccountant
+              ? [...section.items, { href: '/accountant', label: 'Accountant', icon: Briefcase }]
+              : section.items;
+          return (
+            <div key={section.id} className="mb-1">
+              <div className="rail-section-label">{section.label}</div>
+              {items.map(renderLink)}
+            </div>
+          );
+        })}
 
         <div style={{ height: 1, background: 'var(--side-border)', margin: '6px 8px' }} />
 
-        {/* Accountant — only visible for multi-company users */}
-        {isAccountant && renderLink({ href: '/accountant', label: 'Accountant', icon: Briefcase })}
+        {/* Collapsible Settings section (auto-expanded when on a /settings or /control-center route) */}
+        <button
+          type="button"
+          onClick={() => setSettingsOpen((open) => !open)}
+          className="rail-section-label w-full cursor-pointer hover:text-[var(--side-text)] transition-colors"
+          aria-expanded={settingsOpen}
+        >
+          <span>Settings</span>
+          {settingsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
 
-        {/* Control Center — platform admins only (see /api/platform/me) */}
-        {isPlatformAdmin && renderLink({ href: '/control-center', label: 'Control Center', icon: ShieldCheck })}
-
-        {settingsNavItems.map(renderLink)}
+        {settingsOpen && (
+          <div className="mb-1">
+            {isPlatformAdmin && renderLink({ href: '/control-center', label: 'Control Center', icon: ShieldCheck })}
+            {settingsNavItems.map(renderLink)}
+          </div>
+        )}
       </nav>
 
-      {/* User footer */}
+      {/* User footer (Sign Out lives in the Topbar account menu to avoid duplicate controls) */}
       <div className="s-foot">
         {onCalculatorToggle && (
           <button
+            type="button"
             onClick={onCalculatorToggle}
             className={cn('nav-item', calculatorOpen && 'active')}
             style={{ width: '100%' }}
@@ -134,21 +264,13 @@ export function Rail({ companyName, companyPlan, companyId, userName, userEmail,
           </button>
         )}
         {renderLink({ href: '/help', label: 'Help Center', icon: CircleHelp })}
-        <div style={{ height: 1, background: 'var(--side-border)', margin: '6px 8px' }} />
-        <div className="s-user">
+        <Link href="/settings" className="s-user" title="Account & Company Settings">
           <div className="av">{userName?.charAt(0) || '?'}</div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="un">{userName}</div>
-            <div className="ue">{userEmail}</div>
+            <div className="un truncate">{userName}</div>
+            <div className="ue truncate">{userEmail}</div>
           </div>
-        </div>
-        <button
-          onClick={() => { clearActiveCompanyCookies(); signOut({ callbackUrl: '/login' }); }}
-          className="nav-item"
-          style={{ width: '100%', marginTop: 4 }}
-        >
-          <LogOut size={18} /> Sign Out
-        </button>
+        </Link>
       </div>
     </aside>
   );

@@ -151,21 +151,20 @@ export default function GstHstReturnPage() {
   return (
     <AppShell>
       <div className="max-w-4xl">
-        <div className="content-head">
-          <div>
+        <div className="content-head flex flex-wrap items-start justify-between gap-4 mb-5">
+          <div className="min-w-[260px] flex-1">
             <h1 className="greet">GST/HST Return</h1>
-            <p className="sub">Working copy of the CRA GST34 return, computed from your general ledger. ITCs are netted here in the return — never in the GL postings.</p>
+            <p className="sub mt-1">Working copy of the CRA GST34 return, computed from your general ledger. ITCs are netted here in the return — never in the GL postings.</p>
           </div>
-          <div className="spacer" />
           {data && (
-            <a href={`/api/reports/gst-hst-return?from=${data.periodStart}&to=${data.periodEnd}&format=csv`}>
-              <Button variant="secondary"><Download size={14} /> CSV working copy</Button>
-            </a>
-          )}
-          {data && (
-            <a href={`/api/reports/gst-hst-return?from=${data.periodStart}&to=${data.periodEnd}&format=worksheet`}>
-              <Button variant="secondary"><FileCheck size={14} /> Audit package (JSON)</Button>
-            </a>
+            <div className="flex flex-wrap items-center gap-2 mt-2 sm:mt-0 shrink-0">
+              <a href={`/api/reports/gst-hst-return?from=${data.periodStart}&to=${data.periodEnd}&format=csv`}>
+                <Button variant="secondary"><Download size={14} /> CSV working copy</Button>
+              </a>
+              <a href={`/api/reports/gst-hst-return?from=${data.periodStart}&to=${data.periodEnd}&format=worksheet`}>
+                <Button variant="secondary"><FileCheck size={14} /> Audit package (JSON)</Button>
+              </a>
+            </div>
           )}
         </div>
 
