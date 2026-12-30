@@ -23,7 +23,17 @@ import type { OpenDocument } from '../src/lib/banking/matching';
 
 interface ReconBenchmarkCase {
   id: string;
-  scenario: 'single_exact' | 'single_ambiguous_disambiguated' | 'split_2way' | 'split_3way' | 'doc_remainder' | 'journal_match' | 'rejected_suppression' | 'no_match';
+  scenario:
+    | 'single_exact'
+    | 'single_ambiguous_disambiguated'
+    | 'split_2way'
+    | 'split_3way'
+    | 'split_4way'
+    | 'split_large_ledger_45docs'
+    | 'doc_remainder'
+    | 'journal_match'
+    | 'rejected_suppression'
+    | 'no_match';
   row: ReconBankRow;
   payeeKey: string | null;
   payeeDisplay: string;
@@ -249,6 +259,63 @@ function generateCases(iterations: number): ReconBenchmarkCase[] {
       expectedKind: 'none',
       expectedTargetIds: [],
     });
+
+    // 9. 4-way batch deposit (840.50 + 410.25 + 315.75 + 645.00 = 2211.50) —
+    // previously impossible under the legacy 2–3 doc brute-force loop.
+    cases.push({
+      id: `split-4way-${i}`,
+      scenario: 'split_4way',
+      row: {
+        id: `tx-9-${i}`,
+        date: '2026-06-22',
+        description: 'BATCH EFT SETTLEMENT 4 INVOICES',
+        amount: 2211.5,
+        payeeGuess: null,
+        reference: null,
+      },
+      payeeKey: null,
+      payeeDisplay: 'Batch EFT',
+      docs,
+      entries: [],
+      expectedKind: 'split',
+      expectedTargetIds: [`inv-c-${i}`, `inv-d-${i}`, `inv-e-${i}`, `inv-g-${i}`].sort(),
+    });
+
+    // 10. Large AR ledger (45 open invoices): 42 earlier-due unrelated invoices
+    // plus 3 later-due Acme invoices summing to $1,933.77 (beyond legacy 12-doc cap).
+    const largeLedgerDocs: OpenDocument[] = [
+      ...Array.from({ length: 42 }, (_, idx) => ({
+        type: 'invoice' as const,
+        id: `inv-bg-${i}-${idx}`,
+        ref: `INV-BG-${idx}`,
+        contactId: idx % 2 === 0 ? 'c-north' : 'c-pacific',
+        contactName: idx % 2 === 0 ? 'Northstar Consulting' : 'Pacific Freight',
+        total: 100 + idx * 37.13,
+        outstanding: Math.round((100 + idx * 37.13) * 100) / 100,
+        dueDate: `2026-04-${String((idx % 28) + 1).padStart(2, '0')}`,
+      })),
+      { type: 'invoice', id: `inv-lg-1-${i}`, ref: `INV-LG1-${i}`, contactId: 'c-acme', contactName: 'Acme Logistics Inc.', total: 711.23, outstanding: 711.23, dueDate: '2026-06-27' },
+      { type: 'invoice', id: `inv-lg-2-${i}`, ref: `INV-LG2-${i}`, contactId: 'c-acme', contactName: 'Acme Logistics Inc.', total: 689.19, outstanding: 689.19, dueDate: '2026-06-28' },
+      { type: 'invoice', id: `inv-lg-3-${i}`, ref: `INV-LG3-${i}`, contactId: 'c-acme', contactName: 'Acme Logistics Inc.', total: 533.35, outstanding: 533.35, dueDate: '2026-06-29' },
+    ];
+    cases.push({
+      id: `split-large-45-${i}`,
+      scenario: 'split_large_ledger_45docs',
+      row: {
+        id: `tx-10-${i}`,
+        date: '2026-06-29',
+        description: 'EFT REMITTANCE ACME LOGISTICS INC',
+        amount: 1933.77,
+        payeeGuess: 'Acme Logistics Inc.',
+        reference: null,
+      },
+      payeeKey: 'acme logistics',
+      payeeDisplay: 'Acme Logistics',
+      docs: largeLedgerDocs,
+      entries: [],
+      expectedKind: 'split',
+      expectedTargetIds: [`inv-lg-1-${i}`, `inv-lg-2-${i}`, `inv-lg-3-${i}`].sort(),
+    });
   }
 
   return cases;
@@ -312,7 +379,12 @@ function main() {
     }
     if (hitTop3) recall3Correct += 1;
 
-    if (c.scenario === 'split_2way' || c.scenario === 'split_3way') {
+    if (
+      c.scenario === 'split_2way' ||
+      c.scenario === 'split_3way' ||
+      c.scenario === 'split_4way' ||
+      c.scenario === 'split_large_ledger_45docs'
+    ) {
       splitTotal += 1;
       if (hitTop1) splitTop1 += 1;
     }

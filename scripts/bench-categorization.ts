@@ -27,6 +27,7 @@ import { payeeKeyFor } from '../src/lib/ai/payee-normalize';
 import type { BankRuleLike } from '../src/lib/banking/rules';
 import type { CategorizationRuleRecord } from '../src/lib/banking/categorization-apply';
 import { buildGifiLearningContext, gifiNamePatterns } from '../src/lib/gifi-learning';
+import { computeCalibrationMetrics, type CalibrationSample } from '../src/lib/ai/calibration';
 
 const ACCOUNTS: AccountLite[] = [
   { id: 'acc-fuel', code: '6410', name: 'Vehicle Fuel', type: 'expense' },
@@ -226,6 +227,7 @@ async function main() {
   const acceptedLlm = new Set<string>();
 
   const latenciesMs: number[] = [];
+  const calibrationSamples: CalibrationSample[] = [];
   let predictedCount = 0;
   let predictedCorrect = 0;
   let expectedNonNull = 0;
@@ -255,12 +257,14 @@ async function main() {
         scenarioStats[c.scenario].pass += 1;
       } else {
         predictedCount += 1;
+        calibrationSamples.push({ confidence: suggestion.confidence, correct: false });
       }
     } else {
       expectedNonNull += 1;
       if (suggestion !== null) {
         predictedCount += 1;
         const ok = suggestion.categoryCode === c.expectedCode && suggestion.source === c.expectedSource;
+        calibrationSamples.push({ confidence: suggestion.confidence, correct: ok });
         if (ok) {
           predictedCorrect += 1;
           recalledNonNull += 1;
@@ -270,6 +274,8 @@ async function main() {
     }
   }
   const totalElapsedMs = performance.now() - tStart;
+
+  const calibration = computeCalibrationMetrics(calibrationSamples);
 
   // Also benchmark GIFI pattern aggregation throughput (500 synthetic company/global events)
   const gifiEvents = Array.from({ length: 500 }, (_, i) => ({
@@ -297,6 +303,11 @@ async function main() {
       recallExpectedPct: pct(recalledNonNull, expectedNonNull),
       abstentionSafetyPct: pct(abstentionCorrect, abstentionCases),
       bulkGateSafetyPct: pct(bulkGateCorrect, cases.length),
+      calibration: {
+        brierScore: calibration.brierScore,
+        expectedCalibrationError: calibration.expectedCalibrationError,
+        evaluatedSamples: calibration.sampleCount,
+      },
       totalElapsedMs: Number(totalElapsedMs.toFixed(2)),
       throughputRowsPerSec: Number(((cases.length / totalElapsedMs) * 1000).toFixed(1)),
       latencyMs: {
@@ -321,6 +332,7 @@ async function main() {
 
   if (
     summary.categorization.precisionNonAbstainedPct < 100 ||
+    summary.categorization.recallExpectedPct < 100 ||
     summary.categorization.abstentionSafetyPct < 100 ||
     summary.categorization.bulkGateSafetyPct < 100
   ) {

@@ -64,6 +64,7 @@
   --side-border:      rgba(255, 255, 255, 0.08);
   --side-text:        #9aa6b8;
   --side-text-muted:  #697587;
+  --side-heading:     #e8eef7;
   --side-hover-bg:    rgba(255, 255, 255, 0.06);
   --side-active-bg:   rgba(179, 38, 30, 0.20);
   --side-active-text: #ffffff;
@@ -171,6 +172,7 @@
   --side-border:      rgba(255, 255, 255, 0.08);
   --side-text:        #697587;
   --side-text-muted:  #4b5666;
+  --side-heading:     #e8eef7;
   --side-hover-bg:    rgba(255, 255, 255, 0.04);
   --side-active-bg:   rgba(179, 38, 30, 0.28);
   --side-active-text: #fee2e2;
