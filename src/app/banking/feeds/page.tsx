@@ -238,11 +238,23 @@ export default function BankFeedsPage() {
       }
       // The mapping route does not auto-sync; run the first sync now.
       const syncResponse = await fetch(`/api/plaid/connections/${pendingConnection.id}/sync`, { method: 'POST' });
-      if (!syncResponse.ok) throw new Error('Account mapping saved, but the first sync failed. Retry Sync now or contact support.');
-      const syncResult = await syncResponse.json();
+      const syncResult = await syncResponse.json().catch(() => ({}));
+      if (!syncResponse.ok) {
+        await fetchConnections();
+        throw new Error(
+          syncResult.error
+            ? `Account mapping saved, but the first sync failed: ${syncResult.error}`
+            : 'Account mapping saved, but the first sync failed. Retry Sync now or contact support.',
+        );
+      }
       if (syncResult.data?.skipped) throw new Error('Account mapping saved, but sync was skipped — another sync may already be running, or this company may not have bank-feed pilot access yet. Retry Sync now in a few minutes.');
       closeMapping();
-      setMessage({ type: 'success', text: `Account mapping saved. Sync complete — ${syncResult.data?.added ?? 0} new, ${syncResult.data?.deduped ?? 0} duplicates filtered.` });
+      setMessage({
+        type: 'success',
+        text: syncResult.data?.partial
+          ? `Account mapping saved. ${syncResult.data.message || `Imported ${syncResult.data?.added ?? 0} so far; sync again to continue.`}`
+          : `Account mapping saved. Sync complete — ${syncResult.data?.added ?? 0} new, ${syncResult.data?.deduped ?? 0} duplicates filtered.`,
+      });
       await fetchConnections();
     } catch (err: any) {
       setMessage({ type: 'danger', text: err.message });
@@ -256,10 +268,18 @@ export default function BankFeedsPage() {
     setMessage(null);
     try {
       const res = await fetch(`/api/plaid/connections/${id}/sync`, { method: 'POST' });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Sync failed.');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        await fetchConnections();
+        throw new Error(json.error || 'Sync failed.');
+      }
       if (json.data?.skipped) throw new Error(accounts ? skippedSyncMessage(accounts) : 'Sync did not start. Another sync may already be running, or this company may not have bank-feed pilot access yet. Retry in a few minutes.');
-      setMessage({ type: 'success', text: `Sync complete — ${json.data.added} new, ${json.data.deduped} duplicates filtered.` });
+      setMessage({
+        type: 'success',
+        text: json.data?.partial
+          ? (json.data.message || `Imported ${json.data?.added ?? 0} so far; sync again to continue.`)
+          : `Sync complete — ${json.data.added} new, ${json.data.deduped} duplicates filtered.`,
+      });
       await fetchConnections();
     } catch (err: any) {
       setMessage({ type: 'danger', text: err.message });
@@ -520,9 +540,9 @@ export default function BankFeedsPage() {
                     <div className="text-xl font-mono">{c.recentSyncs[0]?.status ?? '—'}</div>
                   </div>
                 </div>
-                {c.recentSyncs.some((s) => s.error) && (
-                  <Alert variant="warning" className="mt-3">
-                    <CircleAlert size={14} /> {c.recentSyncs.find((s) => s.error)?.error}
+                {c.recentSyncs[0]?.error && (
+                  <Alert variant={c.recentSyncs[0].status === 'failed' ? 'warning' : 'info'} className="mt-3">
+                    <CircleAlert size={14} /> {c.recentSyncs[0].error}
                   </Alert>
                 )}
                 <div className="flex justify-end gap-2 border-t mt-4 pt-3">

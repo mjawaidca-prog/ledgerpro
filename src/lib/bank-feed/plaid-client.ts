@@ -18,7 +18,7 @@ function configFor() {
   return new PlaidApi(
     new Configuration({
       basePath: PlaidEnvironments[env as 'sandbox' | 'development' | 'production'],
-      baseOptions: { timeout: 15000, headers: { 'PLAID-CLIENT-ID': process.env.PLAID_CLIENT_ID, 'PLAID-SECRET': secret } },
+      baseOptions: { timeout: 20000, headers: { 'PLAID-CLIENT-ID': process.env.PLAID_CLIENT_ID, 'PLAID-SECRET': secret } },
     })
   );
 }
@@ -169,11 +169,12 @@ export async function syncTransactionsPage(opts: {
   removed: { transactionId: string }[];
   nextCursor: string;
   hasMore: boolean;
+  transactionsUpdateStatus?: string | null;
 }> {
   const res = await client().transactionsSync({
     access_token: opts.accessToken,
-    cursor: opts.cursor ?? undefined,
-    count: opts.count ?? 500,
+    cursor: opts.cursor || undefined,
+    count: opts.count ?? 100,
     options: { include_personal_finance_category: false },
   });
   const map = (t: any): SyncedTransaction => ({
@@ -191,6 +192,7 @@ export async function syncTransactionsPage(opts: {
     removed: res.data.removed.map((r: any) => ({ transactionId: r.transaction_id ?? '' })),
     nextCursor: res.data.next_cursor,
     hasMore: res.data.has_more ?? false,
+    transactionsUpdateStatus: res.data.transactions_update_status ?? null,
   };
 }
 

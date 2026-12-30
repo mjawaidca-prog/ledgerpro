@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyPlaidWebhook } from '@/lib/bank-feed/webhook';
 import { syncConnection } from '@/lib/bank-feed/sync';
+import { classifySyncError } from '@/lib/bank-feed/errors';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 // POST /api/plaid/webhook — Plaid's entrypoint (NOT session-authed; the
 // Plaid-Verification JWT is the only credential). SYNC_UPDATES_AVAILABLE is
@@ -27,8 +29,14 @@ export async function POST(req: NextRequest) {
     try {
       await syncConnection(verified.connectionId, 'webhook');
     } catch (error) {
-      console.error('[plaid-webhook] sync failed');
-      return NextResponse.json({ error: 'Sync failed; retry delivery.' }, { status: 503 });
+      const classified = classifySyncError(error);
+      console.error('[plaid-webhook] sync failed', {
+        connectionId: verified.connectionId,
+        code: classified.code,
+        ...(classified.providerCode ? { providerCode: classified.providerCode } : {}),
+        ...(classified.prismaCode ? { prismaCode: classified.prismaCode } : {}),
+      });
+      return NextResponse.json({ error: 'Sync failed; retry delivery.', code: classified.code }, { status: 503 });
     }
   }
 
