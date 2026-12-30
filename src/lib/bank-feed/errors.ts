@@ -29,6 +29,8 @@ export interface ClassifiedSyncError {
   providerCode?: string;
   prismaCode?: string;
   httpStatus?: number;
+  /** Safe P2002 constraint target: field/constraint names only, never values. */
+  constraintTarget?: string;
 }
 
 export class SyncBudgetError extends Error {
@@ -41,6 +43,9 @@ export class SyncBudgetError extends Error {
 
 const SAFE_ENUM_CODE_RE = /^[A-Z0-9_]{2,64}$/;
 const PRISMA_CODE_RE = /^P\d{4}$/;
+// P2002 meta.target parts are surfaced only if they are plain schema
+// identifiers — never values, never arbitrary strings.
+const SAFE_CONSTRAINT_TARGET_RE = /^[A-Za-z0-9_]{1,64}$/;
 
 function sanitizeEnumCode(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -96,6 +101,9 @@ export function classifySyncError(error: unknown): ClassifiedSyncError {
         userMessage: 'Your bank is still preparing transaction history (PLAID_PRODUCT_NOT_READY). Retry Sync now in a few minutes.',
       };
     }
+    // Only these three codes may trigger pagination restart in sync.ts.
+    // TRANSACTIONS_SYNC_ITEM_LIMIT_EXCEEDED deliberately falls through to
+    // PLAID_API_ERROR: Plaid forbids restarting from an empty cursor for it.
     if (
       providerCode === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' ||
       providerCode === 'TRANSACTIONS_SYNC_INVALID_CURSOR' ||
@@ -105,7 +113,7 @@ export function classifySyncError(error: unknown): ClassifiedSyncError {
         code: 'PLAID_INVALID_CURSOR',
         providerCode,
         httpStatus,
-        userMessage: 'Bank data changed during pagination (PLAID_INVALID_CURSOR). Committed pages were kept; retry Sync now.',
+        userMessage: 'Bank data changed during pagination (PLAID_INVALID_CURSOR). Committed pages were kept; retry Sync now to restart pagination safely.',
       };
     }
     if (providerCode === 'RATE_LIMIT_EXCEEDED' || providerType === 'RATE_LIMIT_EXCEEDED' || httpStatus === 429) {
@@ -200,10 +208,17 @@ export function classifySyncError(error: unknown): ClassifiedSyncError {
   }
 
   if (prismaCode === 'P2002' || prismaCode === 'P2003' || prismaCode === 'P2025') {
+    // Prisma P2002 meta.target names the violated fields/constraint.
+    // Field names are safe to surface and identify the exact unique.
+    const rawTarget = err?.meta?.target;
+    const targetParts = (Array.isArray(rawTarget) ? rawTarget : [rawTarget])
+      .filter((v: unknown): v is string => typeof v === 'string' && SAFE_CONSTRAINT_TARGET_RE.test(v));
+    const constraintTarget = targetParts.length ? targetParts.join('+') : undefined;
     return {
       code: 'DB_CONSTRAINT_ERROR',
       prismaCode,
-      userMessage: `Database constraint error during sync (DB_CONSTRAINT_ERROR:${prismaCode}). Committed pages were kept; contact support if retries fail.`,
+      ...(constraintTarget ? { constraintTarget } : {}),
+      userMessage: `Database constraint error during sync (DB_CONSTRAINT_ERROR:${prismaCode}${constraintTarget ? `:${constraintTarget}` : ''}). Committed pages were kept; contact support if retries fail.`,
     };
   }
 

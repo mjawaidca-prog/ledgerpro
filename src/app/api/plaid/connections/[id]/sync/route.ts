@@ -37,6 +37,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       code: classified.code,
       ...(classified.providerCode ? { providerCode: classified.providerCode } : {}),
       ...(classified.prismaCode ? { prismaCode: classified.prismaCode } : {}),
+      ...(classified.constraintTarget ? { constraintTarget: classified.constraintTarget } : {}),
       ...(classified.httpStatus ? { httpStatus: classified.httpStatus } : {}),
     });
     if (companyId) {
@@ -44,6 +45,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         code: classified.code,
         ...(classified.providerCode ? { providerCode: classified.providerCode } : {}),
         ...(classified.prismaCode ? { prismaCode: classified.prismaCode } : {}),
+      ...(classified.constraintTarget ? { constraintTarget: classified.constraintTarget } : {}),
         ...(classified.httpStatus ? { httpStatus: classified.httpStatus } : {}),
       });
     }

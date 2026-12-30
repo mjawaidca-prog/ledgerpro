@@ -61,7 +61,7 @@ jest.mock('@/lib/db', () => ({
         },
         bankFeedTransaction: {
           findUnique: (...a: unknown[]) => mockLinkFindUnique(...a),
-          findMany: async (args: any) => { const out = []; for (const id of args.where.providerTransactionId.in as string[]) { const link = await mockLinkFindUnique(); if (link) out.push({ providerAccountId: 'pa-1', providerTransactionId: id, ...link }); } return out; },
+          findMany: async (args: any) => { if (args?.where?.transactionId?.in) return []; const ids: string[] = [...(args?.where?.providerTransactionId?.in ?? []), ...((args?.where?.OR ?? []) as any[]).flatMap((c) => c.providerTransactionId?.in ?? [])]; const out = []; for (const id of ids) { const link = await mockLinkFindUnique(); if (link) out.push({ providerAccountId: 'pa-1', providerTransactionId: id, ...link }); } return out; },
           upsert: (...a: unknown[]) => mockLinkUpsert(...a),
           create: (...a: unknown[]) => mockLinkCreate(...a),
           updateMany: (...a: unknown[]) => mockLinkUpdateMany(...a),
@@ -133,7 +133,21 @@ describe('BF-2 sync', () => {
   });
 
   test('pagination budget commits completed pages and returns resumable partial success', async () => {
-    mockSyncPage.mockResolvedValue(page({ hasMore: true, nextCursor: 'cursor-page' }));
+    // Each page writes a row: pure-dedupe/empty replay pages do not count
+    // toward the page budget (bounded instead by the 40 Plaid-call cap).
+    let n = 0;
+    mockSyncPage.mockImplementation(async () => {
+      n += 1;
+      return page({
+        hasMore: true,
+        nextCursor: `cursor-page-${n}`,
+        added: [{
+          providerTransactionId: `ptx-page-${n}`, providerAccountId: 'pa-1',
+          pendingTransactionId: null, date: '2026-09-10',
+          description: `VENDOR ${n}`, amount: -10 - n, currency: 'CAD',
+        }],
+      });
+    });
     const outcome = await syncConnection('conn-1', 'manual');
     expect(outcome.partial).toBe(true);
     expect(outcome.hasMore).toBe(true);

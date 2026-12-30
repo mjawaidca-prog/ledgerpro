@@ -46,7 +46,7 @@ jest.mock('@/lib/db', () => ({
         },
         bankFeedTransaction: {
           findUnique: (...a: unknown[]) => mockLinkFindUnique(...a),
-          findMany: async (args: any) => { const out = []; for (const id of args.where.providerTransactionId.in as string[]) { const link = await mockLinkFindUnique(); if (link) out.push({ providerAccountId: 'pa-1', providerTransactionId: id, ...link }); } return out; },
+          findMany: async (args: any) => { if (args?.where?.transactionId?.in) return []; const ids: string[] = [...(args?.where?.providerTransactionId?.in ?? []), ...((args?.where?.OR ?? []) as any[]).flatMap((c) => c.providerTransactionId?.in ?? [])]; const out = []; for (const id of ids) { const link = await mockLinkFindUnique(); if (link) out.push({ providerAccountId: 'pa-1', providerTransactionId: id, ...link }); } return out; },
           upsert: (...a: unknown[]) => mockLinkUpsert(...a),
           create: (...a: unknown[]) => mockLinkCreate(...a),
           update: (...a: unknown[]) => mockLinkUpdate(...a),
@@ -118,7 +118,7 @@ describe('BF-3 settlement and notification wiring', () => {
     expect(mockTxUpdate.mock.calls[0][0].data.categoryId).toBeUndefined(); // categorization untouched
     expect(mockTxCreate).not.toHaveBeenCalled();
     expect(mockLinkUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ providerTransactionId: 'ptx-settled', settledAt: expect.any(Date) }) })
+      expect.objectContaining({ data: expect.objectContaining({ providerTransactionId: 'ptx-settled', pendingTransactionId: 'ptx-pending', settledAt: expect.any(Date) }) })
     );
   });
 

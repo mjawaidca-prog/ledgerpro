@@ -46,6 +46,15 @@ export interface LinkTokenResult {
   expiration: string;
 }
 
+/**
+ * History window requested when Transactions is first initialized on an
+ * Item. Plaid defaults to 90 days and the value cannot be increased on an
+ * existing Item afterwards, so new connections must ask for the maximum
+ * up front. (Existing Items linked before this keep their original window;
+ * older history for those comes from statement import.)
+ */
+export const PLAID_TRANSACTIONS_DAYS_REQUESTED = 730;
+
 /** Creates a Plaid Link token scoped to Canadian transactions. */
 export async function createLinkToken(opts: { userId: string; companyName: string }): Promise<LinkTokenResult> {
   const res = await client().linkTokenCreate({
@@ -54,6 +63,7 @@ export async function createLinkToken(opts: { userId: string; companyName: strin
     language: 'en',
     country_codes: [CountryCode.Ca],
     products: [Products.Transactions],
+    transactions: { days_requested: PLAID_TRANSACTIONS_DAYS_REQUESTED },
     ...linkCallbacks(),
   });
   if (!res.data.link_token) {
