@@ -246,11 +246,26 @@ export async function syncConnection(
         const pageProviderIds = [...mappedModified, ...mappedAddedRaw].flatMap((i: any) =>
           [i.providerTransactionId, i.pendingTransactionId].filter(Boolean)
         );
+        // NOTE: the link unique is (providerAccountId, providerTransactionId)
+        // with no connection scope, so prefetch across connections too —
+        // a link created by an earlier connection for the same provider
+        // account must dedupe here, not throw P2002 on create.
         const prefetchedLinks = pageProviderIds.length ? await tx.bankFeedTransaction.findMany({
-          where: { connectionId, providerTransactionId: { in: pageProviderIds } },
+          where: { providerTransactionId: { in: pageProviderIds } },
           include: { transaction: { select: { id: true, status: true, reconciledInId: true, voidedAt: true, categoryId: true, appliedRuleId: true, date: true } } },
         }) : [];
         const linkByKey = new Map(prefetchedLinks.map((l: any) => [`${l.providerAccountId}|${l.providerTransactionId}`, l]));
+        // transactionId is also unique on the link: never link a second
+        // provider id to a transaction that already has a link.
+        const claimedTransactionIds = new Set<string>(
+          prefetchedLinks.map((l: any) => l.transactionId).filter(Boolean),
+        );
+        // Provider ids already superseded by a settled id (pending id of an
+        // existing link): a late replay of the pending row must not create
+        // a duplicate review row.
+        const supersededPendingIds = new Set<string>(
+          prefetchedLinks.map((l: any) => l.pendingTransactionId).filter(Boolean),
+        );
 
         for (const item of page.removed) {
           if (!item.transactionId) continue;
@@ -274,7 +289,7 @@ export async function syncConnection(
           const feedAccount = byProviderId.get(item.providerAccountId);
           if (!feedAccount?.financialAccountId) continue;
           const link = linkByKey.get(`${item.providerAccountId}|${item.providerTransactionId}`);
-          if (!link?.transaction) continue;
+          if (!link?.transaction || (link.connectionId && link.connectionId !== connectionId)) continue;
           const row = link.transaction;
           const accountLockedThrough = feedAccount?.financialAccount?.lockedThrough ?? null;
           // Only review-queue rows update in place; posted, reconciled, or
@@ -316,10 +331,11 @@ export async function syncConnection(
             item.pendingTransactionId &&
               linkByKey.get(`${item.providerAccountId}|${item.pendingTransactionId}`)?.transaction
           );
-          return { item, feedAccount, amount, dedupeHash, hasPendingMatch };
+          const hasOwnLink = linkByKey.has(`${item.providerAccountId}|${item.providerTransactionId}`);
+          return { item, feedAccount, amount, dedupeHash, hasPendingMatch, hasOwnLink };
         });
 
-        const nonSettled = preparedAdded.filter((e) => !e.hasPendingMatch);
+        const nonSettled = preparedAdded.filter((e) => !e.hasPendingMatch && !e.hasOwnLink);
         const existingByAccountHash = new Map<string, string>();
         if (nonSettled.length > 0) {
           const accountIds = Array.from(new Set(nonSettled.map((e) => e.feedAccount.financialAccountId as string)));
@@ -379,11 +395,34 @@ export async function syncConnection(
             providerTransactionId: item.providerTransactionId,
           };
 
+          // ── 0. Provider-link dedupe: this provider transaction already
+          // has a link (earlier page, earlier run, overlap-linked import
+          // row, or settled row whose dedupeHash still keys the pending
+          // id). Exact-hash dedupe below misses those cases and
+          // link.create then throws P2002, wedging the cursor. The link
+          // is the dedupe authority — skip creation.
+          const ownLink = linkByKey.get(`${item.providerAccountId}|${item.providerTransactionId}`);
+          const pendingLinkForOwn = item.pendingTransactionId
+            ? linkByKey.get(`${item.providerAccountId}|${item.pendingTransactionId}`)
+            : undefined;
+          const ownIsPendingRow = Boolean(
+            ownLink && pendingLinkForOwn?.transaction &&
+              (ownLink.transactionId ?? ownLink.transaction?.id) === pendingLinkForOwn.transaction.id,
+          );
+          if (ownLink && !ownIsPendingRow) {
+            pageCounts.deduped += 1;
+            continue;
+          }
+          if (supersededPendingIds.has(item.providerTransactionId)) {
+            pageCounts.deduped += 1;
+            continue;
+          }
+
           // ── 1. Pending → settled: update the pending row in place, keeping
           // the user's categorization — never create a duplicate.
           if (item.pendingTransactionId) {
             const pendingLink = linkByKey.get(`${item.providerAccountId}|${item.pendingTransactionId}`);
-            if (pendingLink?.transaction) {
+            if (pendingLink?.transaction && (!pendingLink.connectionId || pendingLink.connectionId === connectionId)) {
               const row = pendingLink.transaction;
               const lockedThrough = feedAccount.financialAccount?.lockedThrough;
               if (row.reconciledInId || row.voidedAt || !['toreview', 'categorized'].includes(row.status) ||
@@ -397,26 +436,34 @@ export async function syncConnection(
                 // Do not create a second row for a blocked settlement.
                 continue;
               } else {
-                try {
-                  // Keep the user's categorization; update amounts/date only.
-                  await tx.transaction.update({
-                    where: { id: row.id },
-                    data: { date: new Date(item.date), description: item.description, amount },
-                  });
-                  await tx.bankFeedTransaction.update({
-                    where: {
-                      providerAccountId_providerTransactionId: {
-                        providerAccountId: item.providerAccountId,
-                        providerTransactionId: item.pendingTransactionId,
-                      },
+                // Keep the user's categorization; update amounts/date only.
+                // Re-key dedupeHash to the settled provider id so later
+                // exact-hash dedupe hits this row. No P2002 catch here:
+                // step 0 already proved the settled id has no link, and
+                // catching a constraint error inside a Postgres
+                // transaction poisons the rest of the page anyway.
+                await tx.transaction.update({
+                  where: { id: row.id },
+                  data: { date: new Date(item.date), description: item.description, amount, dedupeHash },
+                });
+                await tx.bankFeedTransaction.update({
+                  where: {
+                    providerAccountId_providerTransactionId: {
+                      providerAccountId: item.providerAccountId,
+                      providerTransactionId: item.pendingTransactionId,
                     },
-                    data: { providerTransactionId: item.providerTransactionId, settledAt: new Date() },
-                  });
-                  pageCounts.settled += 1;
-                } catch (e: any) {
-                  if (e?.code === 'P2002') pageCounts.deduped += 1; // settled id already seen
-                  else throw e;
-                }
+                  },
+                  data: { providerTransactionId: item.providerTransactionId, settledAt: new Date() },
+                });
+                linkByKey.delete(`${item.providerAccountId}|${item.pendingTransactionId}`);
+                linkByKey.set(`${item.providerAccountId}|${item.providerTransactionId}`, {
+                  ...pendingLink,
+                  providerTransactionId: item.providerTransactionId,
+                  pendingTransactionId: item.pendingTransactionId,
+                });
+                supersededPendingIds.add(item.pendingTransactionId);
+                existingByAccountHash.set(`${feedAccount.financialAccountId}|${dedupeHash}`, row.id);
+                pageCounts.settled += 1;
                 continue;
               }
             }
@@ -427,11 +474,21 @@ export async function syncConnection(
           const existingId = existingByAccountHash.get(accountHashKey);
           if (existingId) {
             pageCounts.deduped += 1;
-            await tx.bankFeedTransaction.upsert({
-              where: { providerAccountId_providerTransactionId: providerIdKey },
-              create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: existingId },
-              update: { transactionId: existingId },
-            });
+            // transactionId is unique on the link: if that row already
+            // has a link under another provider id, linking again would
+            // throw P2002. The row exists; dedupe is enough.
+            if (!claimedTransactionIds.has(existingId)) {
+              await tx.bankFeedTransaction.upsert({
+                where: { providerAccountId_providerTransactionId: providerIdKey },
+                create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: existingId },
+                update: { transactionId: existingId },
+              });
+              claimedTransactionIds.add(existingId);
+              linkByKey.set(`${item.providerAccountId}|${item.providerTransactionId}`, {
+                connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: existingId,
+              });
+              if (item.pendingTransactionId) supersededPendingIds.add(item.pendingTransactionId);
+            }
             continue;
           }
 
@@ -448,11 +505,18 @@ export async function syncConnection(
           if (overlap.verdict === 'duplicate' && overlap.matchId) {
             claimedOverlapIds.add(overlap.matchId);
             pageCounts.deduped += 1;
-            await tx.bankFeedTransaction.upsert({
-              where: { providerAccountId_providerTransactionId: providerIdKey },
-              create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: overlap.matchId, overlapCandidate: true },
-              update: { transactionId: overlap.matchId },
-            });
+            if (!claimedTransactionIds.has(overlap.matchId)) {
+              await tx.bankFeedTransaction.upsert({
+                where: { providerAccountId_providerTransactionId: providerIdKey },
+                create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: overlap.matchId, overlapCandidate: true },
+                update: { transactionId: overlap.matchId },
+              });
+              claimedTransactionIds.add(overlap.matchId);
+              linkByKey.set(`${item.providerAccountId}|${item.providerTransactionId}`, {
+                connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: overlap.matchId,
+              });
+              if (item.pendingTransactionId) supersededPendingIds.add(item.pendingTransactionId);
+            }
             continue;
           }
 
@@ -498,6 +562,18 @@ export async function syncConnection(
             },
           });
           existingByAccountHash.set(accountHashKey, row.id);
+          claimedTransactionIds.add(row.id);
+          linkByKey.set(`${item.providerAccountId}|${item.providerTransactionId}`, {
+            connectionId,
+            ...providerIdKey,
+            pendingTransactionId: item.pendingTransactionId,
+            transactionId: row.id,
+            transaction: {
+              id: row.id, status: 'toreview', reconciledInId: null, voidedAt: null,
+              categoryId, appliedRuleId, date: new Date(item.date),
+            },
+          });
+          if (item.pendingTransactionId) supersededPendingIds.add(item.pendingTransactionId);
           pageCounts.added += 1;
           if (overlap.verdict === 'ambiguous') pageCounts.held += 1;
         }
