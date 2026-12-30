@@ -23,6 +23,12 @@ import { db } from '@/lib/db';
 import { matchQuestion } from './matcher';
 import { selectIntentWithLlm } from './llm-select';
 import { ASK_INTENTS, validateSelection, type Selection, type ValidatedParams } from './intents';
+import { compileCompositionalDsl, serializeDslAst } from './dsl';
+import {
+  defaultDslExecutorDeps,
+  executeDslAst,
+  type DslExecutorDeps,
+} from './dsl-executor';
 import type { PeriodContext } from './periods';
 import {
   ASK_EXECUTORS,
@@ -42,22 +48,23 @@ export interface AskAuditRecord {
   /** JSON of the validated parameters — dates, thresholds, limits,
    *  a category phrase. Never amounts. */
   paramsJson: string | null;
-  source: 'matcher' | 'llm' | 'none';
+  source: 'dsl' | 'matcher' | 'llm' | 'none';
 }
 
 export interface AskServiceDeps {
   executors?: Record<string, AskExecutor>;
   executorDeps?: AskExecutorDeps;
+  dslExecutorDeps?: DslExecutorDeps;
   llmSelect?: (question: string, ctx: PeriodContext) => Promise<Selection | null>;
   writeAudit?: (record: AskAuditRecord) => Promise<void>;
   now?: () => Date;
 }
 
 export type AskResponse =
-  | { status: 'answered'; source: 'matcher' | 'llm'; answer: AskAnswer }
+  | { status: 'answered'; source: 'dsl' | 'matcher' | 'llm'; answer: AskAnswer }
   | {
       status: 'unavailable';
-      source: 'matcher' | 'llm';
+      source: 'dsl' | 'matcher' | 'llm';
       intentId: string;
       title: string;
       message: string;
@@ -74,7 +81,19 @@ export const REFUSAL_MESSAGE =
   'no estimates, no advice, no predictions. Here is what I can answer:';
 
 export function libraryForDisplay() {
-  return ASK_INTENTS.map((i) => ({ id: i.id, title: i.title, examples: i.examples, sourceReport: i.sourceReport }));
+  return [
+    ...ASK_INTENTS.map((i) => ({ id: i.id, title: i.title, examples: i.examples, sourceReport: i.sourceReport })),
+    {
+      id: 'dsl_compositional',
+      title: 'Compositional comparisons & margins (with journal proofs)',
+      examples: [
+        'Compare revenue Q1 2026 vs Q2 2026',
+        'What is our net profit margin this year?',
+        'What percentage of expenses went to fuel this year?',
+      ],
+      sourceReport: { label: 'Profit & Loss', href: '/reports/profit-loss' },
+    },
+  ];
 }
 
 async function defaultWriteAudit(record: AskAuditRecord): Promise<void> {
@@ -115,6 +134,7 @@ export async function answerQuestion(
 ): Promise<AskResponse> {
   const executors = deps.executors ?? ASK_EXECUTORS;
   const executorDeps = deps.executorDeps ?? defaultAskExecutorDeps;
+  const dslExecutorDeps = deps.dslExecutorDeps ?? defaultDslExecutorDeps;
   const writeAudit = deps.writeAudit ?? defaultWriteAudit;
   const now = deps.now ? deps.now() : new Date();
   const today = now.toISOString().slice(0, 10);
@@ -131,6 +151,38 @@ export async function answerQuestion(
     fiscalYearStart: company.fiscalYearStart ?? null,
     firstFiscalYearEnd: company.firstFiscalYearEnd ?? null,
   };
+
+  // 0) Adversarial guard + compositional DSL compiler (RND-2026-007).
+  //    Adversarial/injection/cross-tenant/forecast queries refuse immediately
+  //    before any matcher or LLM ever sees them.
+  const dslResult = compileCompositionalDsl(trimmed, periodCtx);
+  if (dslResult.kind === 'refused') {
+    await writeAudit({ companyId, userId, question: trimmed, intentId: null, paramsJson: null, source: 'none' });
+    return {
+      status: 'refused',
+      message: `${REFUSAL_MESSAGE} (${dslResult.detection.reason})`,
+      library: ASK_INTENTS.map((i) => ({ id: i.id, title: i.title, examples: i.examples })),
+    };
+  }
+  if (dslResult.kind === 'compiled') {
+    const astSummary = serializeDslAst(dslResult.ast);
+    await writeAudit({
+      companyId,
+      userId,
+      question: trimmed,
+      intentId: `dsl:${dslResult.ast.op}`,
+      paramsJson: JSON.stringify({ ast: astSummary }),
+      source: 'dsl',
+    });
+    const askCtx: AskContext = {
+      companyId,
+      today,
+      currency: company.currency || 'CAD',
+      periodCtx,
+    };
+    const answer = await executeDslAst(dslResult.ast, askCtx, dslExecutorDeps);
+    return { status: 'answered', source: 'dsl', answer };
+  }
 
   // 1) Deterministic matcher — always available.
   let selection: Selection | null = matchQuestion(trimmed, periodCtx);
