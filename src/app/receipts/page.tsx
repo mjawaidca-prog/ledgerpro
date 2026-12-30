@@ -44,6 +44,9 @@ interface ReceiptRow {
     | {
         state: 'proposed';
         transactionId: string;
+        matchKind?: 'exact' | 'close' | 'tip_adjusted' | 'fx_converted';
+        tipAmount?: number | null;
+        impliedFxRate?: number | null;
         score: number;
         confidence: number;
         tier: 'high' | 'likely';
@@ -57,6 +60,28 @@ interface ReceiptRow {
         };
       }
     | null;
+  craVerification?: {
+    status: 'verified' | 'review_required' | 'audit_warning';
+    gstHstNumber: string | null;
+    detectedCurrency: 'CAD' | 'USD' | null;
+    isMealsOrEntertainment: boolean;
+    breakdown: {
+      claimableItc: number;
+      nonRecoverableTax: number;
+      gstHstAmount: number;
+      pstRstAmount: number;
+      qstAmount: number;
+      tipAmount: number;
+      netExpenseBase: number;
+    };
+    checks: {
+      code: string;
+      severity: 'ok' | 'warning' | 'error';
+      title: string;
+      detail: string;
+      citation: string;
+    }[];
+  } | null;
 }
 
 /** Fields the AI read with low confidence get the reviewer's eye first. */
@@ -722,6 +747,46 @@ function ReceiptCard({
           </p>
         )}
 
+        {receipt.craVerification && (receipt.craVerification.checks.length > 0 || receipt.craVerification.gstHstNumber) && (
+          <div
+            className={`mt-3 rounded-lg border p-3 text-xs ${
+              receipt.craVerification.status === 'audit_warning'
+                ? 'border-[#f4c6c4] bg-[#fdf0ef] text-[#7f1d1d]'
+                : receipt.craVerification.status === 'review_required'
+                  ? 'border-[#f3d8a0] bg-[#fef9ec] text-[#78350f]'
+                  : 'border-[#c7d6fb] bg-[#eef4ff] text-[#1e3a8a]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+              <span>
+                CRA Pre-Post Tax Check ·{' '}
+                {receipt.craVerification.status === 'audit_warning'
+                  ? 'Audit warning'
+                  : receipt.craVerification.status === 'review_required'
+                    ? 'Review ITC split'
+                    : 'Verified'}
+              </span>
+              <span className="font-mono text-[11px]">
+                Claimable ITC: {money(receipt.craVerification.breakdown.claimableItc)}
+                {receipt.craVerification.breakdown.nonRecoverableTax > 0
+                  ? ` · Non-recoverable tax: ${money(receipt.craVerification.breakdown.nonRecoverableTax)}`
+                  : ''}
+                {receipt.craVerification.gstHstNumber ? ` · BN ${receipt.craVerification.gstHstNumber}` : ''}
+              </span>
+            </div>
+            {receipt.craVerification.checks.length > 0 && (
+              <ul className="mt-1.5 space-y-1">
+                {receipt.craVerification.checks.map((chk, idx) => (
+                  <li key={`${chk.code}-${idx}`}>
+                    <span className="font-semibold">{chk.title}:</span> {chk.detail}{' '}
+                    <span className="opacity-75">({chk.citation})</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         <div className="mt-4 border-t border-[var(--border)] pt-3">
           {receipt.status === 'attached' ? (
             <div className="flex flex-wrap items-center gap-3">
@@ -739,7 +804,13 @@ function ReceiptCard({
                 <div className="flex flex-wrap items-center gap-3">
                   <Sparkles size={14} className="text-[#2f4b9b]" />
                   <span className="text-sm text-[var(--text)]">
-                    <span className="font-semibold text-[var(--text-strong)]">Likely match:</span>{' '}
+                    <span className="font-semibold text-[var(--text-strong)]">
+                      {receipt.matchProposal.matchKind === 'tip_adjusted'
+                        ? 'Tip-adjusted match:'
+                        : receipt.matchProposal.matchKind === 'fx_converted'
+                          ? 'FX-converted match:'
+                          : 'Likely match:'}
+                    </span>{' '}
                     {new Date(receipt.matchProposal.transaction.date + 'T12:00:00').toLocaleDateString('en-CA')} —{' '}
                     {receipt.matchProposal.transaction.description} — {money(receipt.matchProposal.transaction.amount)}
                     {receipt.matchProposal.transaction.accountName
