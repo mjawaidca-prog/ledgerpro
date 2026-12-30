@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCompany } from '@/lib/api-helpers';
 import { assembleYearEndPackage } from '@/lib/year-end/server';
+import { assembleBooksHealth } from '@/lib/health/server';
+import { composeCraAuditBinder, formatCraBinderMarkdown } from '@/lib/year-end/audit-binder';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,16 +13,12 @@ export const dynamic = 'force-dynamic';
  * (default: today) and returns the cover sheet as JSON for the
  * Year-End Package page.
  *
- * GET /api/reports/year-end-package?asOf=YYYY-MM-DD&format=package
- *
- * Downloads the `year-end-package/1` bundle itself (see
- * src/lib/year-end-package.ts for the contract): cover sheet, tb-gifi/1
- * trial balance with the prior-year comparative, GL detail summary,
- * the cca-register/1 payload, loan schedules with fiscal-year interest
- * totals, one gst-worksheet/1 payload per filing period, and the
- * payroll section. The bundle is generated even when checks warn or
- * block (design §7.1 — never silent); the block/warn counts ride in
- * response headers and the cover sheet inside the bundle.
+ * Supported download formats:
+ *  - `format=package`: downloads `year-end-package/1` JSON bundle
+ *  - `format=cra-binder`: downloads SHA-256 sealed `cra-audit-binder/1`
+ *    JSON combining `year-end-package/1` + 11-check Books Health & CRA
+ *    Tax Compliance Radar + reviewer dismissal audit trail
+ *  - `format=cra-memo`: downloads printable Markdown CRA Audit Cover Memo
  */
 export async function GET(req: NextRequest) {
   try {
@@ -45,11 +43,36 @@ export async function GET(req: NextRequest) {
     }
 
     const { fiscalYear, companyName, coverSheet, result } = assembled;
+    const format = searchParams.get('format');
 
-    if (searchParams.get('format') === 'package') {
+    if (format === 'package') {
       return NextResponse.json(result.payload, {
         headers: {
           'Content-Disposition': `attachment; filename="year-end-package-${fiscalYear.end}.json"`,
+          'X-Year-End-Blocks': String(coverSheet.summary.block),
+          'X-Year-End-Warnings': String(coverSheet.summary.warn),
+        },
+      });
+    }
+
+    if (format === 'cra-binder' || format === 'cra-memo') {
+      const health = await assembleBooksHealth(companyId, fiscalYear.end);
+      const binder = composeCraAuditBinder(assembled, health);
+      if (format === 'cra-memo') {
+        const md = formatCraBinderMarkdown(binder);
+        return new NextResponse(md, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': `attachment; filename="cra-audit-memo-${fiscalYear.end}.md"`,
+            'X-Binder-Seal': binder.binderSealSha256,
+          },
+        });
+      }
+      return NextResponse.json(binder, {
+        headers: {
+          'Content-Disposition': `attachment; filename="cra-audit-binder-${fiscalYear.end}.json"`,
+          'X-Binder-Seal': binder.binderSealSha256,
           'X-Year-End-Blocks': String(coverSheet.summary.block),
           'X-Year-End-Warnings': String(coverSheet.summary.warn),
         },

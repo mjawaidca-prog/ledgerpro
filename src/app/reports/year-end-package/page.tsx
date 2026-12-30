@@ -67,7 +67,7 @@ export default function YearEndPackagePage() {
 
   useEffect(() => { load(); }, [load]);
 
-  function handleDownload() {
+  function handleDownload(format: 'package' | 'cra-binder' | 'cra-memo' = 'package') {
     if (!data) return;
     const { block, warn } = data.coverSheet.summary;
     if (block > 0) {
@@ -76,7 +76,7 @@ export default function YearEndPackagePage() {
     } else if (warn > 0) {
       if (!confirm(`This package carries ${warn} warning(s) on its cover sheet. Download anyway?`)) return;
     }
-    window.location.href = `/api/reports/year-end-package?asOf=${data.fiscalYear.end}&format=package`;
+    window.location.href = `/api/reports/year-end-package?asOf=${data.fiscalYear.end}&format=${format}`;
   }
 
   if (loading && !data) return <AppShell><div className="flex justify-center py-20"><Loader2 size={24} className="animate-spin text-[var(--text-muted)]" /></div></AppShell>;
@@ -88,12 +88,16 @@ export default function YearEndPackagePage() {
       <div className="max-w-4xl">
         <div className="content-head">
           <div>
-            <h1 className="greet">Year-End Package</h1>
-            <p className="sub">The one-click T2 handoff: pre-flight checks first, then one dated, hashed bundle (year-end-package/1) with everything the return needs from these books.</p>
+            <h1 className="greet">Year-End Package &amp; CRA Audit Binder</h1>
+            <p className="sub">The one-click T2 handoff: pre-flight checks first, then a SHA-256 sealed CRA Audit Binder combining your T2 GIFI package, Books Health radar, and dismissal audit trail.</p>
           </div>
           <div className="spacer" />
           {data && (
-            <Button onClick={handleDownload}><Download size={14} /> Download package (JSON)</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => handleDownload('cra-binder')}><Download size={14} /> CRA Audit Binder</Button>
+              <Button variant="secondary" onClick={() => handleDownload('cra-memo')}><Download size={14} /> Cover Memo (.md)</Button>
+              <Button variant="ghost" onClick={() => handleDownload('package')}><Download size={14} /> T2 JSON</Button>
+            </div>
           )}
         </div>
 
