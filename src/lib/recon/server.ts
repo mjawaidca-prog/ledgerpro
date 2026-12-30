@@ -226,12 +226,12 @@ export async function loadMatchProposals(
 export async function recordRejection(opts: {
   companyId: string;
   transactionId: string;
-  kind: 'single' | 'split' | 'doc_remainder';
+  kind: 'single' | 'split' | 'netted_fee' | 'doc_remainder';
   targets: { type: string; id: string; ref?: string | null }[];
   reason?: string | null;
   userId?: string | null;
 }): Promise<void> {
-  if (opts.kind === 'split') {
+  if (opts.kind === 'split' || (opts.kind === 'netted_fee' && opts.targets.length > 1)) {
     await db.reconRejectedPairing.upsert({
       where: {
         transactionId_targetType_targetId: {

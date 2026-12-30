@@ -32,6 +32,7 @@ import {
   type PayeeMatchMemory,
 } from './memory';
 import { findExactSubsets } from './subset-solver';
+import { detectProcessorSignal, findNettedFeeSubsets } from './fee-solver';
 
 export interface ReconBankRow {
   id: string;
@@ -59,13 +60,24 @@ export interface MatchTarget {
   amount: number;
 }
 
-export type ProposalKind = 'single' | 'split' | 'doc_remainder';
+export type ProposalKind = 'single' | 'split' | 'netted_fee' | 'doc_remainder';
+
+export interface FeeBreakdown {
+  grossAmount: number;
+  netAmount: number;
+  feeAmount: number;
+  effectiveRatePct: number;
+  matchedSchedule: string | null;
+  processorProvider: string | null;
+}
 
 export interface MatchProposal {
   kind: ProposalKind;
   targets: MatchTarget[];
   /** Amount left over by a doc_remainder proposal (0 otherwise). */
   remainder: number;
+  /** Structured merchant-fee / FX-spread breakdown for netted_fee proposals. */
+  feeBreakdown?: FeeBreakdown;
   score: number;
   confidence: number; // 0–1, mirrors score
   tier: 'high' | 'likely';
@@ -114,7 +126,7 @@ function tokenOverlap(a: string, b: string): number {
   return hit / Math.max(ta.size, tb.size);
 }
 
-const KIND_ORDER: Record<ProposalKind, number> = { single: 0, split: 1, doc_remainder: 2 };
+const KIND_ORDER: Record<ProposalKind, number> = { single: 0, split: 1, netted_fee: 2, doc_remainder: 3 };
 
 const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   loan: 'loan payments',
@@ -338,6 +350,116 @@ export function proposeMatches(input: ProposeInput): MatchProposal[] {
   );
   for (const combo of exactSplitCombos) {
     considerSplit(combo);
+  }
+
+  // ── Netted processor-fee / FX-spread deposits (1–4 open invoices) ──
+  // Payment processors (Stripe, Square, PayPal, Shopify, Moneris, wire banks)
+  // deposit gross_invoices − fee into the bank. We require strong corroboration
+  // (processor signal, payee alignment, or exact-to-2¢ standard fee curve) so
+  // widening exact subset-sum to a fee band never causes false positives.
+  if (row.amount > 0) {
+    const processorSignal = detectProcessorSignal(row.description, row.payeeGuess);
+    const feePool = docs
+      .filter(
+        (d) =>
+          d.type === 'invoice' &&
+          d.outstanding > 0 &&
+          !input.rejectedSingles.has(pairingKeyFor(d.type, d.id)),
+      )
+      .sort((a, b) => {
+        const aHit = resolvedContact !== null && a.contactId === resolvedContact.id ? 0 : 1;
+        const bHit = resolvedContact !== null && b.contactId === resolvedContact.id ? 0 : 1;
+        if (aHit !== bHit) return aHit - bHit;
+        return (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999');
+      })
+      .slice(0, 60);
+
+    const { matches: nettedMatches } = findNettedFeeSubsets(
+      feePool.map((d) => ({ item: d, cents: cents(d.outstanding) })),
+      cents(rowAmount),
+      processorSignal,
+      { minSize: 1, maxSize: 4, maxMatches: 24, maxNodes: 25_000 },
+    );
+
+    for (const m of nettedMatches) {
+      const targets = m.items.map((d) => ({
+        type: d.type,
+        id: d.id,
+        ref: d.ref,
+        contactName: d.contactName,
+        amount: round2(d.outstanding),
+      }));
+      if (targets.length > 1 && input.rejectedSplits.has(splitKeyFor(targets))) continue;
+      if (targets.some((t) => input.rejectedSingles.has(pairingKeyFor(t.type, t.id)))) continue;
+
+      const payeeHits = m.items.filter(
+        (d) => resolvedContact !== null && resolvedContact.id === d.contactId,
+      ).length;
+      const allPayeeMatch = resolvedContact !== null && payeeHits === m.items.length;
+
+      // Strict anti-false-positive corroboration gate:
+      const corroborated =
+        (processorSignal !== null && (m.scheduleMatch !== null || payeeHits > 0)) ||
+        allPayeeMatch ||
+        (m.scheduleMatch?.isTightMatch === true && m.items.length === 1);
+      if (!corroborated) continue;
+
+      let score = 0.52;
+      const grossAmount = round2(m.grossCents / 100);
+      const feeAmount = round2(m.feeCents / 100);
+      const reasons: string[] = [
+        `${m.items.length === 1 ? m.items[0].ref : `${m.items.length} open invoices`} total ${fmt(grossAmount)} less ${fmt(feeAmount)} (${m.effectiveRatePct.toFixed(2)}%) fee = ${fmt(rowAmount)} net deposit`,
+      ];
+
+      if (processorSignal) {
+        score += 0.08;
+        reasons.push(`Statement matches ${processorSignal.provider} payout pattern`);
+      }
+      if (m.scheduleMatch) {
+        score += m.scheduleMatch.isTightMatch ? 0.14 : 0.06;
+        reasons.push(
+          m.scheduleMatch.isTightMatch
+            ? `Fee matches ${m.scheduleMatch.scheduleName} within $0.02`
+            : `Fee is consistent with ${m.scheduleMatch.scheduleName}`,
+        );
+      }
+      if (payeeHits > 0) {
+        score += allPayeeMatch ? 0.12 : Math.min(0.09, payeeHits * 0.03);
+        reasons.push(
+          m.items.length === 1
+            ? `Payee name in the description — ${resolvedContact!.name}`
+            : `${payeeHits} of ${m.items.length} invoices are for ${resolvedContact!.name}`,
+        );
+      }
+      const mem = memoryBoostFor({
+        memory,
+        payeeDisplay: input.payeeDisplay,
+        kind: 'invoice',
+        contactId: m.items.every((d) => d.contactId === m.items[0].contactId) ? m.items[0].contactId : null,
+        contactName: m.items[0].contactName,
+      });
+      score += mem.boost;
+      if (mem.reason) reasons.push(mem.reason);
+
+      // Keep netted-fee proposals below perfect exact matches (0.86 ceiling)
+      score = Math.min(0.86, score);
+
+      push({
+        kind: 'netted_fee',
+        targets,
+        remainder: 0,
+        feeBreakdown: {
+          grossAmount,
+          netAmount: round2(rowAmount),
+          feeAmount,
+          effectiveRatePct: m.effectiveRatePct,
+          matchedSchedule: m.scheduleMatch?.scheduleName ?? null,
+          processorProvider: processorSignal?.provider ?? null,
+        },
+        score,
+        reasons,
+      });
+    }
   }
 
   // ── Document + remainder (bill + fee, short-paid invoice) ─────────

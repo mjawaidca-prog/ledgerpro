@@ -30,6 +30,10 @@ interface ReconBenchmarkCase {
     | 'split_3way'
     | 'split_4way'
     | 'split_large_ledger_45docs'
+    | 'netted_fee_stripe_single'
+    | 'netted_fee_stripe_batch_3way'
+    | 'netted_fee_wire_flat'
+    | 'netted_fee_false_positive_trap'
     | 'doc_remainder'
     | 'journal_match'
     | 'rejected_suppression'
@@ -41,7 +45,7 @@ interface ReconBenchmarkCase {
   entries: EntryCandidate[];
   rejectedSingles?: Set<string>;
   rejectedSplits?: Set<string>;
-  expectedKind: 'single' | 'split' | 'doc_remainder' | 'none';
+  expectedKind: 'single' | 'split' | 'netted_fee' | 'doc_remainder' | 'none';
   expectedTargetIds: string[];
 }
 
@@ -316,6 +320,89 @@ function generateCases(iterations: number): ReconBenchmarkCase[] {
       expectedKind: 'split',
       expectedTargetIds: [`inv-lg-1-${i}`, `inv-lg-2-${i}`, `inv-lg-3-${i}`].sort(),
     });
+
+    // 11. Netted Stripe single payout: $2,100.00 less 2.9% + $0.30 ($61.20) = $2,038.80
+    cases.push({
+      id: `netted-stripe-single-${i}`,
+      scenario: 'netted_fee_stripe_single',
+      row: {
+        id: `tx-11-${i}`,
+        date: '2026-06-21',
+        description: 'DIRECT DEPOSIT STRIPE PAYOUT',
+        amount: 2038.8,
+        payeeGuess: 'Stripe',
+        reference: null,
+      },
+      payeeKey: 'stripe',
+      payeeDisplay: 'Stripe',
+      docs,
+      entries: [],
+      expectedKind: 'netted_fee',
+      expectedTargetIds: [`inv-f-${i}`],
+    });
+
+    // 12. Netted Stripe 3-invoice batch payout:
+    // $840.50 + $410.25 + $315.75 = $1,566.50 less 2.9% + 3*$0.30 ($46.33) = $1,520.17
+    cases.push({
+      id: `netted-stripe-3way-${i}`,
+      scenario: 'netted_fee_stripe_batch_3way',
+      row: {
+        id: `tx-12-${i}`,
+        date: '2026-06-16',
+        description: 'STRIPE TRANSFER PAYOUT BATCH',
+        amount: 1520.17,
+        payeeGuess: 'Stripe',
+        reference: null,
+      },
+      payeeKey: 'stripe',
+      payeeDisplay: 'Stripe',
+      docs,
+      entries: [],
+      expectedKind: 'netted_fee',
+      expectedTargetIds: [`inv-c-${i}`, `inv-d-${i}`, `inv-e-${i}`].sort(),
+    });
+
+    // 13. Netted international wire deposit: Acme $1,250.00 less $25.00 wire fee = $1,225.00
+    cases.push({
+      id: `netted-wire-flat-${i}`,
+      scenario: 'netted_fee_wire_flat',
+      row: {
+        id: `tx-13-${i}`,
+        date: '2026-06-16',
+        description: 'INCOMING WIRE ACME LOGISTICS INC',
+        amount: 1225.0,
+        payeeGuess: 'Acme Logistics Inc.',
+        reference: null,
+      },
+      payeeKey: 'acme logistics',
+      payeeDisplay: 'Acme Logistics',
+      docs,
+      entries: [],
+      expectedKind: 'netted_fee',
+      expectedTargetIds: [`inv-a-${i}`],
+    });
+
+    // 14. Adversarial false-positive trap: random uncorroborated deposit $2,021.00
+    // (~3.76% below $2,100.00 — inside raw 4.5% band, no processor signal, no payee,
+    // off all standard fee curves). Must return 0 proposals.
+    cases.push({
+      id: `netted-fp-trap-${i}`,
+      scenario: 'netted_fee_false_positive_trap',
+      row: {
+        id: `tx-14-${i}`,
+        date: '2026-06-21',
+        description: 'MISC COUNTER DEPOSIT BRANCH 0412',
+        amount: 2021.0,
+        payeeGuess: null,
+        reference: null,
+      },
+      payeeKey: null,
+      payeeDisplay: 'Misc Deposit',
+      docs: [docs[5]],
+      entries: [],
+      expectedKind: 'none',
+      expectedTargetIds: [],
+    });
   }
 
   return cases;
@@ -388,7 +475,11 @@ function main() {
       splitTotal += 1;
       if (hitTop1) splitTop1 += 1;
     }
-    if (c.scenario === 'rejected_suppression' || c.scenario === 'no_match') {
+    if (
+      c.scenario === 'rejected_suppression' ||
+      c.scenario === 'no_match' ||
+      c.scenario === 'netted_fee_false_positive_trap'
+    ) {
       suppressionChecks += 1;
       if (hitTop1) suppressionPassed += 1;
     }
