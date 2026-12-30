@@ -157,11 +157,35 @@ jest.mock('@/lib/db', () => ({
             storedTxs.push(row);
             return row;
           },
-          update: async () => ({}),
+          update: async ({ where, data }: any) => {
+            const row = storedTxs.find((t) => t.id === where.id);
+            if (row) Object.assign(row, data);
+            return row ?? {};
+          },
         },
         bankFeedTransaction: {
-          findMany: async () => [],
+          findMany: async (args: any) => {
+            const ids = new Set(args?.where?.providerTransactionId?.in ?? []);
+            return storedLinks
+              .filter((l) => ids.has(l.providerTransactionId))
+              .map((l) => ({
+                ...l,
+                transaction: storedTxs.find((t) => t.id === l.transactionId)
+                  ? { ...storedTxs.find((t) => t.id === l.transactionId), reconciledInId: null, voidedAt: null, categoryId: null, appliedRuleId: null }
+                  : null,
+              }));
+          },
           create: async ({ data }: any) => {
+            // Enforce the real Prisma uniques: (providerAccountId,
+            // providerTransactionId) and transactionId.
+            if (
+              storedLinks.some(
+                (l) => l.providerAccountId === data.providerAccountId && l.providerTransactionId === data.providerTransactionId,
+              ) ||
+              (data.transactionId && storedLinks.some((l) => l.transactionId === data.transactionId))
+            ) {
+              throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+            }
             const link: StoredLink = {
               connectionId: data.connectionId,
               providerAccountId: data.providerAccountId,
@@ -179,8 +203,14 @@ jest.mock('@/lib/db', () => ({
               (l) => l.providerAccountId === key.providerAccountId && l.providerTransactionId === key.providerTransactionId,
             );
             if (existing) {
+              if (update.transactionId && storedLinks.some((l) => l !== existing && l.transactionId === update.transactionId)) {
+                throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+              }
               existing.transactionId = update.transactionId;
               return existing;
+            }
+            if (create.transactionId && storedLinks.some((l) => l.transactionId === create.transactionId)) {
+              throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
             }
             const link: StoredLink = {
               connectionId: create.connectionId,
@@ -191,6 +221,23 @@ jest.mock('@/lib/db', () => ({
               overlapCandidate: Boolean(create.overlapCandidate),
             };
             storedLinks.push(link);
+            return link;
+          },
+          update: async ({ where, data }: any) => {
+            const key = where.providerAccountId_providerTransactionId;
+            const link = storedLinks.find(
+              (l) => l.providerAccountId === key.providerAccountId && l.providerTransactionId === key.providerTransactionId,
+            );
+            if (!link) throw Object.assign(new Error('Record not found'), { code: 'P2025' });
+            if (
+              data.providerTransactionId &&
+              storedLinks.some(
+                (l) => l !== link && l.providerAccountId === link.providerAccountId && l.providerTransactionId === data.providerTransactionId,
+              )
+            ) {
+              throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+            }
+            Object.assign(link, data);
             return link;
           },
           updateMany: async () => ({ count: 0 }),
@@ -223,6 +270,7 @@ jest.mock('@/lib/api-helpers', () => ({
 
 import { syncConnection, SYNC_PAGE_SIZE } from '@/lib/bank-feed/sync';
 import { classifySyncError } from '@/lib/bank-feed/errors';
+import { makeDedupeKey } from '@/lib/banking/dedupe';
 import { POST as manualSyncRoute, maxDuration as manualSyncMaxDuration } from '@/app/api/plaid/connections/[id]/sync/route';
 import { maxDuration as webhookMaxDuration } from '@/app/api/plaid/webhook/route';
 
@@ -598,5 +646,71 @@ describe('Bank-feed initial sync resilience, resume, and safe error codes', () =
       addedCount: 0,
       error: expect.stringContaining('SYNC_TIME_BUDGET'),
     });
+  });
+
+  test('P2002 regression: settled replay on next page dedupes by provider link, cursor advances', async () => {
+    // Page 1 imported the pending row; its dedupeHash is keyed to the
+    // PENDING provider id. Page 2 settles it, page 3 replays the settled
+    // id (Plaid initial-sync overlap). Exact-hash dedupe misses because the
+    // settled row kept the pending hash, so link.create used to throw
+    // P2002 and wedge the cursor forever.
+    storedTxs.push({
+      id: 'tx-pending', companyId: 'co-agha', financialAccountId: 'gl-9734',
+      date: new Date('2026-12-27'), description: 'PENDING PURCHASE', amount: -42,
+      dedupeHash: makeDedupeKey({ date: '2026-12-27', amount: -42, description: 'PENDING PURCHASE', fitid: 'ptx-pending-1' }),
+      status: 'toreview', source: 'feed',
+    });
+    storedLinks.push({
+      connectionId: 'conn-agha', providerAccountId: 'rbc-9734',
+      providerTransactionId: 'ptx-pending-1', pendingTransactionId: null,
+      transactionId: 'tx-pending', overlapCandidate: false,
+    });
+    const settled = {
+      providerTransactionId: 'ptx-settled-1', providerAccountId: 'rbc-9734',
+      pendingTransactionId: 'ptx-pending-1', date: '2026-12-28',
+      description: 'PENDING PURCHASE', amount: -42, currency: 'CAD',
+    };
+    mockSyncPage
+      .mockResolvedValueOnce({ added: [settled], modified: [], removed: [], nextCursor: 'cursor-settle', hasMore: true })
+      .mockResolvedValueOnce({ added: [{ ...settled, pendingTransactionId: null }, makeItem(7, 'rbc-1243')], modified: [], removed: [], nextCursor: 'cursor-final', hasMore: false });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.settled).toBe(1);
+    expect(run.deduped).toBe(1);
+    expect(run.added).toBe(1);
+    expect(storedCursor).toBe('cursor-final');
+    expect(storedTxs).toHaveLength(2);
+    expect(storedLinks.filter((l) => l.providerTransactionId === 'ptx-settled-1')).toHaveLength(1);
+  });
+
+  test('P2002 regression: replay of overlap-linked row and in-page duplicate settle dedupe, no constraint error', async () => {
+    // Existing link points at a statement-import row whose dedupeHash is a
+    // content hash, not the provider fitid hash: replay must dedupe by
+    // provider link instead of recreating the link (P2002).
+    storedTxs.push({
+      id: 'stmt-linked', companyId: 'co-agha', financialAccountId: 'gl-9734',
+      date: new Date('2026-11-10'), description: 'COFFEE SHOP', amount: -8.5,
+      dedupeHash: 'stmt-content-hash', status: 'toreview', source: 'csv',
+    });
+    storedLinks.push({
+      connectionId: 'conn-agha', providerAccountId: 'rbc-9734',
+      providerTransactionId: 'ptx-linked-1', pendingTransactionId: null,
+      transactionId: 'stmt-linked', overlapCandidate: true,
+    });
+    const replay = {
+      providerTransactionId: 'ptx-linked-1', providerAccountId: 'rbc-9734',
+      pendingTransactionId: null, date: '2026-11-10',
+      description: 'COFFEE SHOP', amount: -8.5, currency: 'CAD',
+    };
+    mockSyncPage.mockResolvedValueOnce({
+      added: [replay, replay, makeItem(8, 'rbc-4526')],
+      modified: [], removed: [], nextCursor: 'cursor-done', hasMore: false,
+    });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.deduped).toBe(2);
+    expect(run.added).toBe(1);
+    expect(storedCursor).toBe('cursor-done');
+    expect(storedTxs).toHaveLength(2);
   });
 });
