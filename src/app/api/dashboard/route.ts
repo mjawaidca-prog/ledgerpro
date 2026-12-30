@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
 import { getFinancialAccountBalances } from '@/lib/accounts';
+import { getGLActivity, normalBalance, endOfDay } from '@/lib/reporting';
+import {
+  buildMonthlyIncomeExpenseSeries,
+  computePercentDelta,
+  summarizeUnpostedTransactions,
+  type MonthlyGlMetricRow,
+} from '@/lib/dashboard-metrics';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -16,8 +23,8 @@ export async function GET(req: NextRequest) {
 
     // Calculate date ranges
     function getPeriodRange(r: string): { start: Date; end: Date; priorStart: Date; priorEnd: Date } {
-      let start: Date, end: Date, priorStart: Date, priorEnd: Date;
-      end = now;
+      let start: Date, priorStart: Date, priorEnd: Date;
+      const end = now;
 
       switch (r) {
         case 'month': {
@@ -46,36 +53,37 @@ export async function GET(req: NextRequest) {
     }
 
     const { start, end, priorStart, priorEnd } = getPeriodRange(rangeParam);
+    const yearStart = new Date(Date.UTC(now.getFullYear(), 0, 1));
+    const yearEnd = new Date(Date.UTC(now.getFullYear(), 11, 31, 23, 59, 59, 999));
 
     // Fetch all data in parallel
     const [
       invoices,
-      priorInvoices,
       expenseAccounts,
       incomeAccounts,
+      currentActivity,
+      priorActivity,
       bankAccounts,
-      transactions,
-      priorTransactions,
       recentJournalEntries,
       overdueInvoices,
       overdueCount,
       totalInvoiceCount,
-      unpostedCategorized,
+      unpostedInPeriod,
+      priorUnpostedInPeriod,
+      yearUnpostedTransactions,
     ] = await Promise.all([
       // Current period invoices
       db.invoice.findMany({
         where: { companyId, status: { not: 'void' }, issueDate: { gte: start } },
         select: { total: true, paidAmount: true, status: true, issueDate: true },
       }),
-      // Prior period invoices (for delta)
-      db.invoice.findMany({
-        where: { companyId, status: { not: 'void' }, issueDate: { gte: priorStart, lte: priorEnd } },
-        select: { total: true, paidAmount: true, status: true },
-      }),
       // COA expense accounts
-      db.chartOfAccount.findMany({ where: { companyId, type: 'expense', active: true }, select: { name: true, balance: true, code: true } }),
+      db.chartOfAccount.findMany({ where: { companyId, type: 'expense', active: true }, select: { name: true, code: true } }),
       // COA income accounts
-      db.chartOfAccount.findMany({ where: { companyId, type: 'income', active: true }, select: { name: true, balance: true, code: true } }),
+      db.chartOfAccount.findMany({ where: { companyId, type: 'income', active: true }, select: { name: true, code: true } }),
+      // Period-scoped GL activity (same canonical source as Profit & Loss)
+      getGLActivity(companyId, { from: start, to: endOfDay(end) }),
+      getGLActivity(companyId, { from: priorStart, to: endOfDay(priorEnd) }),
       // Bank accounts with unreconciled counts.
       // Definition (shared, lib/banking/counts.ts isUnreconciled):
       // reconciledAt IS NULL AND status != 'excluded'. NOTE: Post-to-GL
@@ -90,17 +98,6 @@ export async function GET(req: NextRequest) {
           syncStatus: true,
           _count: { select: { transactions: { where: { reconciledAt: null, status: { not: 'excluded' } } } } },
         },
-      }),
-      // Current period transactions (excluded filtered out)
-      db.transaction.findMany({
-        where: { companyId, date: { gte: start, lte: end }, status: { not: 'excluded' } },
-        select: { amount: true, date: true },
-        orderBy: { date: 'asc' },
-      }),
-      // Prior period transactions
-      db.transaction.findMany({
-        where: { companyId, date: { gte: priorStart, lte: priorEnd }, status: { not: 'excluded' } },
-        select: { amount: true, date: true },
       }),
       // Recent journal entries
       db.journalEntry.findMany({
@@ -118,59 +115,97 @@ export async function GET(req: NextRequest) {
       }),
       db.invoice.count({ where: { companyId, status: { in: ['sent', 'overdue'] }, dueDate: { lt: now } } }),
       db.invoice.count({ where: { companyId, status: { not: 'void' } } }),
-      // Unposted transactions — includes both categorized (user has assigned
-      // a COA category) and toreview/transfer (imported but not yet categorized).
-      // GL-posted balances alone understate revenue/expenses right after a big
-      // import, before the user has had a chance to review and post everything.
+      // Unposted transactions in current period — includes categorized and toreview/transfer
+      // so freshly imported bank rows surface before the user runs "Post to GL".
       db.transaction.findMany({
-        where: { companyId, date: { gte: start, lte: end }, status: { in: ['categorized', 'toreview', 'transfer'] } },
-        select: { amount: true, description: true, category: { select: { type: true } } },
+        where: { companyId, date: { gte: start, lte: endOfDay(end) }, status: { in: ['categorized', 'toreview', 'transfer'] } },
+        select: { amount: true, category: { select: { type: true } } },
+      }),
+      // Unposted transactions in prior period (apples-to-apples delta)
+      db.transaction.findMany({
+        where: { companyId, date: { gte: priorStart, lte: endOfDay(priorEnd) }, status: { in: ['categorized', 'toreview', 'transfer'] } },
+        select: { amount: true, category: { select: { type: true } } },
+      }),
+      // Unposted bank transactions across the calendar year for the monthly chart
+      db.transaction.findMany({
+        where: { companyId, date: { gte: yearStart, lte: yearEnd }, status: { in: ['categorized', 'toreview', 'transfer'] } },
+        select: { amount: true, date: true, category: { select: { type: true } } },
+        orderBy: { date: 'asc' },
       }),
     ]);
 
-    // ─── KPIs ───
-    // Posted balances (from the GL) plus anything the user has already
-    // categorized but not yet run through "Post to GL" — otherwise revenue/
-    // expense KPIs can show near-$0 right after a large import.
-    let unpostedRevenue = 0;
-    let unpostedExpenses = 0;
-    for (const tx of unpostedCategorized) {
-      if (tx.category?.type === 'income') {
-        unpostedRevenue += Number(tx.amount);
-      } else if (tx.category?.type === 'expense') {
-        unpostedExpenses += Math.abs(Number(tx.amount));
-      } else {
-        // Uncategorized (toreview/transfer): use sign-based heuristic.
-        // Positive amounts are likely income (deposits); negative are likely expenses.
-        const amt = Number(tx.amount);
-        if (amt > 0) unpostedRevenue += amt;
-        else unpostedExpenses += Math.abs(amt);
-      }
-    }
+    // Map GL account codes to income/expense for monthly journal-line aggregation
+    const accountTypeByCode = new Map<string, 'income' | 'expense'>();
+    for (const a of incomeAccounts) accountTypeByCode.set(a.code, 'income');
+    for (const a of expenseAccounts) accountTypeByCode.set(a.code, 'expense');
+    const trackedCodes = Array.from(accountTypeByCode.keys());
 
-    const currentRevenue = incomeAccounts.reduce((s, a) => s + Number(a.balance), 0) + unpostedRevenue;
-    const currentExpenses = expenseAccounts.reduce((s, a) => s + Number(a.balance), 0) + unpostedExpenses;
+    // Fetch calendar-year posted income/expense journal lines + financial account balances in parallel
+    const [yearJournalLines, financialAccountBalances] = await Promise.all([
+      trackedCodes.length > 0
+        ? db.journalLine.findMany({
+            where: {
+              glAccountCode: { in: trackedCodes },
+              journalEntry: { companyId, entryDate: { gte: yearStart, lte: yearEnd } },
+            },
+            select: {
+              glAccountCode: true,
+              debit: true,
+              credit: true,
+              journalEntry: { select: { entryDate: true } },
+            },
+          })
+        : Promise.resolve([]),
+      getFinancialAccountBalances(companyId, bankAccounts),
+    ]);
+
+    // ─── KPIs (period-scoped GL activity + unposted in-period bank rows) ───
+    const postedRevenue = incomeAccounts.reduce(
+      (s, a) => s + normalBalance('income', currentActivity[a.code]),
+      0
+    );
+    const postedExpenses = expenseAccounts.reduce(
+      (s, a) => s + normalBalance('expense', currentActivity[a.code]),
+      0
+    );
+    const unpostedCurrent = summarizeUnpostedTransactions(
+      unpostedInPeriod.map((tx) => ({
+        amount: Number(tx.amount),
+        categoryType: tx.category?.type ?? null,
+      }))
+    );
+
+    const currentRevenue = postedRevenue + unpostedCurrent.revenue;
+    const currentExpenses = postedExpenses + unpostedCurrent.expenses;
     const netIncome = currentRevenue - currentExpenses;
 
-    // Prior period KPIs for delta
-    const priorRevenueInvoices = priorInvoices.filter(i => i.status === 'paid');
-    const priorRevenue = priorRevenueInvoices.reduce((s, i) => s + Number(i.paidAmount), 0);
-    const priorExpenseTransactions = priorTransactions.filter(t => Number(t.amount) < 0);
-    const priorExpenses = priorExpenseTransactions.reduce((s, t) => s + Math.abs(Number(t.amount)), 0);
+    // Prior period KPIs for delta (same GL + unposted formula)
+    const priorPostedRevenue = incomeAccounts.reduce(
+      (s, a) => s + normalBalance('income', priorActivity[a.code]),
+      0
+    );
+    const priorPostedExpenses = expenseAccounts.reduce(
+      (s, a) => s + normalBalance('expense', priorActivity[a.code]),
+      0
+    );
+    const unpostedPrior = summarizeUnpostedTransactions(
+      priorUnpostedInPeriod.map((tx) => ({
+        amount: Number(tx.amount),
+        categoryType: tx.category?.type ?? null,
+      }))
+    );
+    const priorRevenue = priorPostedRevenue + unpostedPrior.revenue;
+    const priorExpenses = priorPostedExpenses + unpostedPrior.expenses;
+    const priorNetIncome = priorRevenue - priorExpenses;
 
-    const revenueDelta = priorRevenue > 0 ? Math.round(((currentRevenue - priorRevenue) / priorRevenue) * 100) : null;
-    const expenseDelta = priorExpenses > 0 ? Math.round(((currentExpenses - priorExpenses) / priorExpenses) * 100) : null;
-    const incomeDelta = priorRevenue > 0 && priorExpenses > 0
-      ? (priorRevenue - priorExpenses) > 0
-        ? Math.round(((netIncome - (priorRevenue - priorExpenses)) / (priorRevenue - priorExpenses)) * 100)
-        : null
-      : null;
+    const revenueDelta = computePercentDelta(currentRevenue, priorRevenue);
+    const expenseDelta = computePercentDelta(currentExpenses, priorExpenses);
+    const incomeDelta = computePercentDelta(netIncome, priorNetIncome);
 
     const outstandingInvoices = invoices
       .filter(i => i.status === 'sent' || i.status === 'overdue')
       .reduce((s, i) => s + Number(i.total) - Number(i.paidAmount), 0);
 
-    const financialAccountBalances = await getFinancialAccountBalances(companyId, bankAccounts);
     const totalCash = bankAccounts
       .filter(a => a.kind !== 'creditcard')
       .reduce((s, a) => s + (financialAccountBalances[a.id] ?? 0), 0);
@@ -180,35 +215,41 @@ export async function GET(req: NextRequest) {
       .filter(a => a.kind === 'creditcard')
       .reduce((s, a) => s + (financialAccountBalances[a.id] ?? 0), 0);
 
-    // ─── Monthly Cash Flow ───
-    const monthlyMap: Record<string, { income: number; expenses: number }> = {};
-    for (let m = 0; m < 12; m++) {
-      const key = `${now.getFullYear()}-${String(m + 1).padStart(2, '0')}`;
-      monthlyMap[key] = { income: 0, expenses: 0 };
+    // ─── Monthly Income vs Expenses (GL journal lines + unposted bank rows, UTC month labels) ───
+    const glMetricRows: MonthlyGlMetricRow[] = [];
+    for (const line of yearJournalLines) {
+      const accountType = accountTypeByCode.get(line.glAccountCode);
+      if (!accountType) continue;
+      glMetricRows.push({
+        entryDate: line.journalEntry.entryDate,
+        accountType,
+        debit: Number(line.debit),
+        credit: Number(line.credit),
+      });
     }
-    for (const tx of transactions) {
-      const key = new Date(tx.date).toISOString().slice(0, 7);
-      if (!monthlyMap[key]) monthlyMap[key] = { income: 0, expenses: 0 };
-      const amt = Number(tx.amount);
-      if (amt > 0) monthlyMap[key].income += amt;
-      else monthlyMap[key].expenses += Math.abs(amt);
-    }
-    const cashFlow = Object.entries(monthlyMap)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([month, d]) => ({
-        month: new Date(month + '-01').toLocaleDateString('en-US', { month: 'short' }),
-        income: Math.round(d.income),
-        expenses: Math.round(d.expenses),
-      }));
+    const cashFlow = buildMonthlyIncomeExpenseSeries(
+      now.getFullYear(),
+      glMetricRows,
+      yearUnpostedTransactions.map((tx) => ({
+        amount: Number(tx.amount),
+        date: tx.date,
+        categoryType: tx.category?.type ?? null,
+      }))
+    );
 
-    // ─── Top Expenses ───
+    // ─── Top Expenses (period-scoped GL activity) ───
     const topExpenses = expenseAccounts
-      .sort((a, b) => Number(b.balance) - Number(a.balance))
-      .slice(0, 5)
       .map(e => ({
         category: e.name,
-        amount: Number(e.balance),
-        pct: currentExpenses > 0 ? Math.round((Number(e.balance) / currentExpenses) * 100) : 0,
+        amount: Math.round(normalBalance('expense', currentActivity[e.code]) * 100) / 100,
+      }))
+      .filter(e => e.amount > 0)
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5)
+      .map(e => ({
+        category: e.category,
+        amount: e.amount,
+        pct: currentExpenses > 0 ? Math.round((e.amount / currentExpenses) * 100) : 0,
       }));
 
     // ─── Invoices Needing Attention ───
@@ -240,15 +281,17 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
     return NextResponse.json({
       data: {
         kpis: {
-          totalRevenue: Math.round(currentRevenue),
-          totalExpenses: Math.round(currentExpenses),
-          netIncome: Math.round(netIncome),
-          outstanding: Math.round(outstandingInvoices),
-          totalCash: Math.round(totalCash),
-          totalCreditCardDebt: Math.round(totalCreditCardDebt),
+          totalRevenue: round2(currentRevenue),
+          totalExpenses: round2(currentExpenses),
+          netIncome: round2(netIncome),
+          outstanding: round2(outstandingInvoices),
+          totalCash: round2(totalCash),
+          totalCreditCardDebt: round2(totalCreditCardDebt),
           revenueChange: revenueDelta,
           expenseChange: expenseDelta,
           incomeChange: incomeDelta,
@@ -275,12 +318,8 @@ export async function GET(req: NextRequest) {
         },
       },
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET /api/dashboard error:', error);
-    return NextResponse.json({
-      error: 'Failed to load dashboard',
-      detail: error?.message || String(error),
-      stack: error?.stack?.slice(0, 600),
-    }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to load dashboard' }, { status: 500 });
   }
 }

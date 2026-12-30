@@ -1442,16 +1442,27 @@ export default function BankingPage() {
         </Alert>
       )}
 
-      {/* No-feed notice */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 mb-5 max-w-[900px]">
-        <div className="flex items-start gap-3">
-          <span className="w-[7px] h-[7px] rounded-full bg-[var(--warning)] flex-none mt-1.5" />
-          <div className="flex-1">
-            <div className="text-sm font-semibold text-[var(--text-strong)]">There is no live feed from Canadian banks</div>
+      {/* Bank feed + statement import callout */}
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 mb-5 max-w-[960px]">
+        <div className="flex flex-wrap items-start gap-3">
+          <span className="w-[7px] h-[7px] rounded-full bg-[var(--info)] flex-none mt-1.5" />
+          <div className="flex-1 min-w-[240px]">
+            <div className="text-sm font-semibold text-[var(--text-strong)]">Connect a live bank feed or import statements</div>
             <div className="text-[13px] text-[var(--text-muted)] mt-1 leading-relaxed">
-              Banking here is import-driven: download a statement from online banking and bring it in as CSV, OFX or QFX. Two things make that painless — a saved preset per bank, so the columns are never mapped twice, and rules that categorize known payees the moment rows land.
+              Connect supported banks directly via{' '}
+              <button
+                type="button"
+                onClick={() => router.push('/banking/feeds')}
+                className="font-semibold text-[var(--info)] hover:underline"
+              >
+                Bank Feeds
+              </button>
+              , or bring in CSV, OFX, QFX, or PDF statements anytime with saved per-bank presets and automatic categorization rules. Imported rows always land in review first — nothing posts to your ledger until you approve.
             </div>
           </div>
+          <Button variant="secondary" size="sm" onClick={() => router.push('/banking/feeds')}>
+            Manage Bank Feeds
+          </Button>
         </div>
         {reminder && (
           <div className="mt-3 flex items-center gap-2 text-[12.5px] text-[var(--primary)] border-t border-[var(--border)] pt-3">
@@ -1650,8 +1661,8 @@ export default function BankingPage() {
       })()}
 
       {/* Filters */}
-      <div className="flex items-center gap-3 mb-4">
-        <div className="relative flex-1 max-w-[360px]">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <div className="relative flex-1 min-w-[220px] max-w-[360px]">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-faint)]" />
           <input
             type="text"
@@ -1682,21 +1693,23 @@ export default function BankingPage() {
             Delete All
           </button>
         )}
-        <span className="text-sm text-[var(--text-muted)]">
+        <span className="text-sm text-[var(--text-muted)] whitespace-nowrap">
           {transactions.length} transaction{transactions.length !== 1 ? 's' : ''}
         </span>
       </div>
 
       {/* Transaction list — replaced by the FX account view for foreign-currency accounts */}
       {!(selectedAccountId !== 'all' && (() => { const fxAcct = accounts.find((a) => a.id === selectedAccountId); return fxAcct && fxAcct.currency && fxAcct.currency !== homeCurrency; })()) && (
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] overflow-hidden">
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] overflow-x-auto">
+        <div className="min-w-[820px]">
         {/* Header row */}
         <div className="flex items-center gap-4 px-5 py-3 border-b border-[var(--border)] font-mono text-micro uppercase tracking-[0.08em] text-[var(--text-muted)]">
-          <span className="w-[110px]">Date</span>
-          <span className="flex-1">Description</span>
-          <span className="w-[160px]">Category</span>
-          <span className="w-[120px] text-right">Amount</span>
-          <span className="w-[180px]">Status</span>
+          <span className="w-[16px] flex-none" aria-hidden="true" />
+          <span className="w-[110px] flex-none">Date</span>
+          <span className="flex-1 min-w-[220px]">Description</span>
+          <span className="w-[170px] flex-none">Category</span>
+          <span className="w-[115px] flex-none text-right">Amount</span>
+          <span className="w-[180px] flex-none">Status</span>
         </div>
 
         {checkedIds.size > 0 && (
@@ -1736,26 +1749,26 @@ export default function BankingPage() {
                     isExcluded && 'opacity-50'
                   )}
                 >
-                  <input type="checkbox" aria-label="Select transaction"
+                  <input type="checkbox" aria-label="Select transaction" className="w-[16px] flex-none"
                     checked={checkedIds.has(tx.id)}
                     onChange={(e) => setCheckedIds((prev) => { const next = new Set(prev); e.target.checked ? next.add(tx.id) : next.delete(tx.id); return next; })} />
                   {/* Date — UTC: statement dates are calendar dates, local TZ shifted them -1 day */}
-                  <span className="w-[110px] text-sm text-[var(--text)] font-mono">
+                  <span className="w-[110px] flex-none text-sm text-[var(--text)] font-mono whitespace-nowrap">
                     {new Date(tx.date).toLocaleDateString('en-CA', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })}
                   </span>
 
                   {/* Description */}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm text-[var(--text-strong)] truncate">
+                  <div className="flex-1 min-w-[220px]">
+                    <div className="text-sm text-[var(--text-strong)] truncate" title={tx.merchant || tx.description}>
                       {tx.merchant || tx.description}
                     </div>
-                    <div className="text-xs text-[var(--text-muted)] font-mono mt-0.5">
+                    <div className="text-xs text-[var(--text-muted)] font-mono mt-0.5 truncate" title={tx.account.name}>
                       {tx.account.name}
                     </div>
                   </div>
 
                   {/* Category dropdown */}
-                  <div className="w-[160px]">
+                  <div className="w-[170px] flex-none">
                     {tx.status === 'toreview' ? (
                       <select
                         className="w-full h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)]"
@@ -1774,9 +1787,9 @@ export default function BankingPage() {
                         ))}
                       </select>
                     ) : tx.category ? (
-                      <span className="inline-flex items-center gap-[6px] text-xs font-mono text-[var(--text-muted)]">
-                        <span className="w-[7px] h-[7px] rounded-full bg-[var(--primary)]" />
-                        {tx.category.code} — {tx.category.name}
+                      <span className="inline-flex items-center gap-[6px] text-xs font-mono text-[var(--text-muted)] truncate max-w-full" title={`${tx.category.code} — ${tx.category.name}`}>
+                        <span className="w-[7px] h-[7px] rounded-full bg-[var(--primary)] flex-none" />
+                        <span className="truncate">{tx.category.code} — {tx.category.name}</span>
                       </span>
                     ) : (
                       <span className="text-xs text-[var(--text-faint)]">—</span>
@@ -1786,7 +1799,7 @@ export default function BankingPage() {
                   {/* Amount */}
                   <span
                     className={cn(
-                      'w-[120px] text-right font-mono tabular-nums text-sm font-semibold',
+                      'w-[115px] flex-none text-right font-mono tabular-nums text-sm font-semibold whitespace-nowrap',
                       Number(tx.amount) < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
                     )}
                   >
@@ -1794,7 +1807,7 @@ export default function BankingPage() {
                   </span>
 
                   {/* Status + actions */}
-                  <div className="w-[180px] flex items-center gap-2">
+                  <div className="w-[180px] flex-none flex items-center gap-2">
                     {isTransfer ? (
                       <Badge variant="pending">Transfer</Badge>
                     ) : tx.status === 'categorized' ? (
@@ -1802,7 +1815,7 @@ export default function BankingPage() {
                     ) : tx.status === 'excluded' ? (
                       <Badge variant="draft">Excluded</Badge>
                     ) : tx.status === 'reconciled' ? (
-                      <Badge variant="info">Reconciled</Badge>
+                      <Badge variant="paid">Reconciled</Badge>
                     ) : (
                       <Badge variant="pending">To Review</Badge>
                     )}
@@ -1852,6 +1865,7 @@ export default function BankingPage() {
               );
             })
           )}
+        </div>
         </div>
       </div>
       )}

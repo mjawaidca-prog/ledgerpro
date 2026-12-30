@@ -46,6 +46,9 @@
   --success-soft-border: #bfe6d2;
   --warning-soft-border: #f6e3bf;
   --warning:  #d6961f;
+  --info:             #1d5fd6;
+  --info-soft:        #edf4ff;
+  --info-soft-border: #c7dcff;
 
   /* Neutral */
   --neutral-soft:        #f2f0ed;
@@ -153,6 +156,9 @@
   --success-soft-border: #2f6b4d;
   --warning-soft-border: #6b5526;
   --warning:  #f3cd80;
+  --info:             #78a9ff;
+  --info-soft:        rgba(48, 116, 239, 0.16);
+  --info-soft-border: #2b4f8c;
 
   --neutral-soft:        #364150;
   --neutral-soft-border: #4b5666;

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppShell } from '@/components/shell/AppShell';
 import { cn } from '@/lib/cn';
-import { money } from '@/lib/money';
+import { moneySigned } from '@/lib/money';
 import { format, startOfMonth, subMonths, endOfMonth, startOfQuarter } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
@@ -114,8 +114,8 @@ export default function ProfitLossPage() {
   // Comparison
   const [compareMode, setCompareMode] = useState<CompareMode>('none');
 
-  // Display toggles
-  const [hideZeroBalances, setHideZeroBalances] = useState(false);
+  // Display toggles (hide $0.00 accounts by default for executive readability)
+  const [hideZeroBalances, setHideZeroBalances] = useState(true);
 
   // Data
   const [data, setData] = useState<PnLData | null>(null);
@@ -395,9 +395,9 @@ export default function ProfitLossPage() {
         </button>
 
         {/* Hide zero balances */}
-        <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] ml-1">
+        <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] ml-1 cursor-pointer select-none">
           <input type="checkbox" checked={hideZeroBalances} onChange={e => setHideZeroBalances(e.target.checked)} />
-          Hide zero
+          Hide zero balances
         </label>
       </div>
 
@@ -409,9 +409,9 @@ export default function ProfitLossPage() {
       ) : error ? (
         <div className="py-20 text-center text-[var(--text-muted)]">{error}</div>
       ) : data ? (
-        <div className="max-w-[900px] mx-auto">
+        <div className="max-w-[1120px] w-full mx-auto">
           {/* Statement card */}
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-10 py-10 shadow-[var(--shadow-sm)] print:shadow-none print:border-none print:px-0 print:py-0">
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-6 sm:px-10 py-8 sm:py-10 shadow-[var(--shadow-sm)] print:shadow-none print:border-none print:px-0 print:py-0">
             {/* ── Document Header ── */}
             <div className="text-center pb-4 border-b-2 border-[var(--text-strong)] print:border-gray-800">
               <div className="text-xs font-semibold uppercase tracking-[0.15em] text-[var(--text-muted)] mb-2">
@@ -432,13 +432,14 @@ export default function ProfitLossPage() {
             </div>
 
             {/* ── Statement Table ── */}
-            <table className="w-full mt-4">
+            <div className="overflow-x-auto mt-4">
+            <table className="w-full table-auto border-collapse">
               <thead>
                 <tr>
                   <th className="text-left text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)] pb-2 border-b border-[var(--border)] font-mono">
                     Account
                   </th>
-                  <th className="text-right text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)] pb-2 border-b border-[var(--border)] font-mono w-[140px]">
+                  <th className="text-right text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)] pb-2 border-b border-[var(--border)] font-mono w-[150px]">
                     {periodLabel.length > 30
                       ? `${format(parseLocalDate(data.period.startDate), 'MMM d')} – ${format(parseLocalDate(data.period.endDate), 'MMM d, yyyy')}`
                       : periodLabel}
@@ -464,19 +465,19 @@ export default function ProfitLossPage() {
                     Income
                   </td>
                 </tr>
-                {(hideZeroBalances ? data.sections.income.rows.filter(r => r.amount !== 0) : data.sections.income.rows).map(row => (
+                {(hideZeroBalances ? data.sections.income.rows.filter(r => r.amount !== 0 || (hasComparison && r.priorAmount !== 0)) : data.sections.income.rows).map(row => (
                   <tr key={row.code} className="group cursor-pointer hover:bg-[var(--primary-soft)]" onClick={() => router.push(`/reports/general-ledger?code=${row.code}&name=${encodeURIComponent(row.name)}&start=${data.period.startDate}&end=${data.period.endDate}`)}>
                     <td className="py-1.5 text-sm text-[var(--text)] pl-2">{row.name}</td>
-                    <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text)]">{money(row.amount)}</td>
-                    {hasComparison && <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(row.priorAmount)}</td>}
+                    <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text)]">{moneySigned(row.amount)}</td>
+                    {hasComparison && <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(row.priorAmount)}</td>}
                     {hasComparison && <td className="py-1.5 text-right"><ChangePct pct={row.changePct} direction={row.direction} favorable={row.favorable} /></td>}
                   </tr>
                 ))}
                 {/* Total Income */}
                 <tr className="border-t border-[var(--border)]">
                   <td className="py-2.5 text-sm font-bold text-[var(--text-strong)] pl-2">Total income</td>
-                  <td className="py-2.5 text-sm font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{money(data.sections.income.total)}</td>
-                  {hasComparison && <td className="py-2.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(data.sections.income.priorTotal)}</td>}
+                  <td className="py-2.5 text-sm font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{moneySigned(data.sections.income.total)}</td>
+                  {hasComparison && <td className="py-2.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(data.sections.income.priorTotal)}</td>}
                   {hasComparison && <td className="py-2.5 text-right"><ChangePct pct={data.sections.income.changePct} direction={data.sections.income.direction} favorable={data.sections.income.favorable} /></td>}
                 </tr>
 
@@ -488,19 +489,19 @@ export default function ProfitLossPage() {
                         Cost of Goods Sold
                       </td>
                     </tr>
-                    {(hideZeroBalances ? data.sections.cogs.rows.filter(r => r.amount !== 0) : data.sections.cogs.rows).map(row => (
+                    {(hideZeroBalances ? data.sections.cogs.rows.filter(r => r.amount !== 0 || (hasComparison && r.priorAmount !== 0)) : data.sections.cogs.rows).map(row => (
                       <tr key={row.code} className="group cursor-pointer hover:bg-[var(--primary-soft)]" onClick={() => router.push(`/reports/general-ledger?code=${row.code}&name=${encodeURIComponent(row.name)}&start=${data.period.startDate}&end=${data.period.endDate}`)}>
                         <td className="py-1.5 text-sm text-[var(--text)] pl-2">{row.name}</td>
-                        <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text)]">{money(row.amount)}</td>
-                        {hasComparison && <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(row.priorAmount)}</td>}
+                        <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text)]">{moneySigned(row.amount)}</td>
+                        {hasComparison && <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(row.priorAmount)}</td>}
                         {hasComparison && <td className="py-1.5 text-right"><ChangePct pct={row.changePct} direction={row.direction} favorable={row.favorable} /></td>}
                       </tr>
                     ))}
                     {/* Total COGS */}
                     <tr className="border-t border-[var(--border)]">
                       <td className="py-2.5 text-sm font-bold text-[var(--text-strong)] pl-2">Total COGS</td>
-                      <td className="py-2.5 text-sm font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{money(data.sections.cogs.total)}</td>
-                      {hasComparison && <td className="py-2.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(data.sections.cogs.priorTotal)}</td>}
+                      <td className="py-2.5 text-sm font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{moneySigned(data.sections.cogs.total)}</td>
+                      {hasComparison && <td className="py-2.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(data.sections.cogs.priorTotal)}</td>}
                       {hasComparison && <td className="py-2.5 text-right"><ChangePct pct={data.sections.cogs.changePct} direction={data.sections.cogs.direction} favorable={data.sections.cogs.favorable} /></td>}
                     </tr>
                   </>
@@ -514,8 +515,8 @@ export default function ProfitLossPage() {
                       {data.sections.grossProfit.marginPct.toFixed(1)}% margin
                     </span>
                   </td>
-                  <td className="py-3.5 text-base font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{money(data.sections.grossProfit.amount)}</td>
-                  {hasComparison && <td className="py-3.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(data.sections.grossProfit.priorAmount)}</td>}
+                  <td className="py-3.5 text-base font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{moneySigned(data.sections.grossProfit.amount)}</td>
+                  {hasComparison && <td className="py-3.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(data.sections.grossProfit.priorAmount)}</td>}
                   {hasComparison && <td className="py-3.5 text-right"><ChangePct pct={data.sections.grossProfit.changePct} direction={data.sections.grossProfit.direction} favorable={data.sections.grossProfit.favorable} /></td>}
                 </tr>
 
@@ -525,19 +526,19 @@ export default function ProfitLossPage() {
                     Operating Expenses
                   </td>
                 </tr>
-                {(hideZeroBalances ? data.sections.operatingExpenses.rows.filter(r => r.amount !== 0) : data.sections.operatingExpenses.rows).map(row => (
+                {(hideZeroBalances ? data.sections.operatingExpenses.rows.filter(r => r.amount !== 0 || (hasComparison && r.priorAmount !== 0)) : data.sections.operatingExpenses.rows).map(row => (
                   <tr key={row.code} className="group cursor-pointer hover:bg-[var(--primary-soft)]" onClick={() => router.push(`/reports/general-ledger?code=${row.code}&name=${encodeURIComponent(row.name)}&start=${data.period.startDate}&end=${data.period.endDate}`)}>
                     <td className="py-1.5 text-sm text-[var(--text)] pl-2">{row.name}</td>
-                    <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text)]">{money(row.amount)}</td>
-                    {hasComparison && <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(row.priorAmount)}</td>}
+                    <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text)]">{moneySigned(row.amount)}</td>
+                    {hasComparison && <td className="py-1.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(row.priorAmount)}</td>}
                     {hasComparison && <td className="py-1.5 text-right"><ChangePct pct={row.changePct} direction={row.direction} favorable={row.favorable} /></td>}
                   </tr>
                 ))}
                 {/* Total Operating Expenses */}
                 <tr className="border-t border-[var(--border)]">
                   <td className="py-2.5 text-sm font-bold text-[var(--text-strong)] pl-2">Total operating expenses</td>
-                  <td className="py-2.5 text-sm font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{money(data.sections.operatingExpenses.total)}</td>
-                  {hasComparison && <td className="py-2.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(data.sections.operatingExpenses.priorTotal)}</td>}
+                  <td className="py-2.5 text-sm font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{moneySigned(data.sections.operatingExpenses.total)}</td>
+                  {hasComparison && <td className="py-2.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(data.sections.operatingExpenses.priorTotal)}</td>}
                   {hasComparison && <td className="py-2.5 text-right"><ChangePct pct={data.sections.operatingExpenses.changePct} direction={data.sections.operatingExpenses.direction} favorable={data.sections.operatingExpenses.favorable} /></td>}
                 </tr>
 
@@ -549,12 +550,16 @@ export default function ProfitLossPage() {
                       {data.sections.netIncome.marginPct.toFixed(1)}% net margin
                     </span>
                   </td>
-                  <td className="py-3.5 text-base font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{money(data.sections.netIncome.amount)}</td>
-                  {hasComparison && <td className="py-3.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{money(data.sections.netIncome.priorAmount)}</td>}
+                  <td className={cn(
+                    'py-3.5 text-base font-mono font-bold tabular-nums text-right',
+                    data.sections.netIncome.amount < 0 ? 'text-[var(--danger)]' : 'text-[var(--text-strong)]'
+                  )}>{moneySigned(data.sections.netIncome.amount)}</td>
+                  {hasComparison && <td className="py-3.5 text-sm font-mono tabular-nums text-right text-[var(--text-faint)]">{moneySigned(data.sections.netIncome.priorAmount)}</td>}
                   {hasComparison && <td className="py-3.5 text-right"><ChangePct pct={data.sections.netIncome.changePct} direction={data.sections.netIncome.direction} favorable={data.sections.netIncome.favorable} /></td>}
                 </tr>
               </tbody>
             </table>
+            </div>
 
             {/* ── Footer ── */}
             <div className="flex justify-between font-mono text-[11px] text-[var(--text-faint)] mt-6 pt-3 border-t border-[var(--border)] print:block">

@@ -14,7 +14,7 @@ const variantStyles: Record<BadgeVariant, string> = {
   overdue: 'text-[var(--danger)] bg-[var(--danger-soft)] border-[var(--danger-soft-border)]',
   pending: 'text-[var(--warning)] bg-[var(--warning-soft)] border-[var(--warning-soft-border)]',
   draft:   'text-[var(--text-muted)] bg-[var(--neutral-soft)] border-[var(--neutral-soft-border)]',
-  info:    'text-[var(--accent)] bg-[var(--primary-soft)] border-[var(--primary-soft-border)]',
+  info:    'text-[var(--info)] bg-[var(--info-soft)] border-[var(--info-soft-border)]',
   neutral: 'text-[var(--text-muted)] bg-[var(--neutral-soft)] border-[var(--neutral-soft-border)]',
 };
 
@@ -23,7 +23,7 @@ const dotColors: Record<BadgeVariant, string> = {
   overdue: 'bg-[var(--danger)]',
   pending: 'bg-[var(--warning)]',
   draft:   'bg-[var(--text-faint)]',
-  info:    'bg-[var(--accent)]',
+  info:    'bg-[var(--info)]',
   neutral: 'bg-[var(--text-faint)]',
 };
 

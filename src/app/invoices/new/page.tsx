@@ -340,9 +340,9 @@ export default function NewInvoicePage() {
 
       {error && <Alert variant="danger" className="mb-4">{error}</Alert>}
 
-      <div className="grid grid-cols-[1fr_340px] gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
         {/* Left column — Customer + Line items */}
-        <div className="space-y-5">
+        <div className="space-y-5 min-w-0">
           {/* Customer selection */}
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] p-5">
             <label className="font-mono text-micro uppercase tracking-[0.08em] text-[var(--text-muted)] block mb-2">
@@ -501,30 +501,31 @@ export default function NewInvoicePage() {
           </div>
 
           {/* Line items */}
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] overflow-hidden">
-            <div className="px-5 py-3 border-b border-[var(--border)] font-mono text-micro uppercase tracking-[0.08em] text-[var(--text-muted)] flex items-center gap-4">
-              <span className="flex-1">Item</span>
-              <span className="w-[160px]">Category</span>
-              <span className="w-[80px] text-right">Qty</span>
-              <span className="w-[120px] text-right">Price {invoiceCcy}</span>
-              <span className="w-[120px] text-right">Amount {invoiceCcy}</span>
-              <span className="w-[40px]" />
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] overflow-x-auto">
+            <div className="min-w-[600px]">
+            <div className="px-5 py-3 border-b border-[var(--border)] font-mono text-micro uppercase tracking-[0.08em] text-[var(--text-muted)] flex items-center gap-3">
+              <span className="flex-1 min-w-[140px]">Item</span>
+              <span className="w-[150px] flex-none">Category</span>
+              <span className="w-[70px] flex-none text-right">Qty</span>
+              <span className="w-[110px] flex-none text-right">Price {invoiceCcy}</span>
+              <span className="w-[110px] flex-none text-right">Amount {invoiceCcy}</span>
+              <span className="w-[36px] flex-none" />
             </div>
 
             <div className="divide-y divide-[var(--border)]">
               {lines.map((line) => (
-                <div key={line.key} className="flex items-center gap-4 px-5 py-3">
+                <div key={line.key} className="flex items-center gap-3 px-5 py-3">
                   <input
                     type="text"
                     placeholder="Description"
                     value={line.description}
                     onChange={(e) => updateLine(line.key, 'description', e.target.value)}
-                    className="flex-1 h-[34px] px-2 rounded-md border border-transparent bg-transparent text-sm text-[var(--text-strong)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)]"
+                    className="flex-1 min-w-[140px] h-[34px] px-2 rounded-md border border-transparent bg-transparent text-sm text-[var(--text-strong)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)]"
                   />
                   <select
                     value={line.categoryId ?? ''}
                     onChange={(e) => updateLine(line.key, 'categoryId', e.target.value || null)}
-                    className="w-[160px] h-[34px] px-2 rounded-md border border-transparent bg-transparent text-sm text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)]"
+                    className="w-[150px] flex-none h-[34px] px-2 rounded-md border border-transparent bg-transparent text-sm text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)]"
                   >
                     <option value="">Select...</option>
                     {categories.map((c) => (
@@ -537,7 +538,7 @@ export default function NewInvoicePage() {
                     step="any"
                     value={line.quantity || ''}
                     onChange={(e) => updateLine(line.key, 'quantity', parseFloat(e.target.value) || 0)}
-                    className="w-[80px] h-[34px] px-2 text-right rounded-md border border-transparent bg-transparent font-mono text-sm text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-[70px] flex-none h-[34px] px-2 text-right rounded-md border border-transparent bg-transparent font-mono text-sm text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                   />
                   <input
                     type="number"
@@ -545,9 +546,9 @@ export default function NewInvoicePage() {
                     step="0.01"
                     value={line.unitPrice || ''}
                     onChange={(e) => updateLine(line.key, 'unitPrice', parseFloat(e.target.value) || 0)}
-                    className="w-[120px] h-[34px] px-2 text-right rounded-md border border-transparent bg-transparent font-mono text-sm text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-[110px] flex-none h-[34px] px-2 text-right rounded-md border border-transparent bg-transparent font-mono text-sm text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)] focus:bg-[var(--surface-2)] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                   />
-                  <div className="w-[120px] flex flex-col items-end">
+                  <div className="w-[110px] flex-none flex flex-col items-end">
                     <span className="font-mono tabular-nums text-sm font-medium text-[var(--text-strong)]">
                       {money(line.amount)}
                     </span>
@@ -559,7 +560,7 @@ export default function NewInvoicePage() {
                   </div>
                   <button
                     onClick={() => removeLine(line.key)}
-                    className="w-[34px] h-[34px] grid place-items-center rounded-md text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors"
+                    className="w-[36px] flex-none h-[34px] grid place-items-center rounded-md text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors"
                   >
                     <Trash2 size={14} />
                   </button>
@@ -571,6 +572,7 @@ export default function NewInvoicePage() {
               <Button variant="ghost" size="sm" onClick={addLine}>
                 <Plus size={14} /> Add Line
               </Button>
+            </div>
             </div>
           </div>
 
