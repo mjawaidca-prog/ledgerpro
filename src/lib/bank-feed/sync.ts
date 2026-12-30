@@ -25,10 +25,12 @@ import { makeDedupeKey } from '@/lib/banking/dedupe';
 import { applyRules, type BankRuleLike } from '@/lib/banking/rules';
 import { classifyOverlap } from '@/lib/bank-feed/overlap';
 import { bankFeedPilotAllowed } from '@/lib/bank-feed/pilot';
+import { classifySyncError, SyncBudgetError } from '@/lib/bank-feed/errors';
 
-const PAGE_SIZE = 500;
-const MAX_PAGES_PER_RUN = 8; // exceeding this rolls back; pilot excludes larger histories
-const SYNC_CUTOFF_SECONDS = 20; // serverless budget guard
+export const SYNC_PAGE_SIZE = 100; // smaller pages commit quickly and avoid Plaid/DB timeouts
+export const SYNC_MAX_PAGES_PER_RUN = 10; // up to 1,000 rows per invocation; resumes cleanly if hasMore
+export const SYNC_CUTOFF_SECONDS = 35; // leaves headroom inside the 60s route maxDuration
+export const CRON_SYNC_CUTOFF_SECONDS = 20; // per-connection budget inside multi-connection cron
 const DAY_MS = 86_400_000;
 
 function directionFor(amount: number): 'in' | 'out' {
@@ -55,9 +57,18 @@ async function loadRules(companyId: string): Promise<BankRuleLike[]> {
   }));
 }
 
+export interface SyncOptions {
+  pageSize?: number;
+  maxPages?: number;
+  cutoffSeconds?: number;
+}
+
 export interface SyncOutcome {
   syncRunId: string;
   skipped: boolean;
+  partial?: boolean;
+  hasMore?: boolean;
+  message?: string;
   added: number;
   deduped: number;
   settled: number;
@@ -69,9 +80,22 @@ export interface SyncOutcome {
 }
 
 const ZERO_OUTCOME: SyncOutcome = {
-  syncRunId: '', skipped: false, added: 0, deduped: 0, settled: 0, held: 0,
+  syncRunId: '', skipped: false, partial: false, hasMore: false, added: 0, deduped: 0, settled: 0, held: 0,
   updated: 0, removedMarked: 0, blockedUpdates: 0, pages: 0,
 };
+
+function buildPartialMessage(counts: { added: number; deduped: number }, providerPending: boolean): string {
+  if (providerPending) {
+    return 'Bank is still preparing initial transaction history; sync again in a few minutes.';
+  }
+  if (counts.added > 0) {
+    return `Imported ${counts.added} so far; sync again to continue.`;
+  }
+  if (counts.deduped > 0) {
+    return `Checked ${counts.deduped} existing transactions so far; sync again to continue.`;
+  }
+  return 'Sync in progress; sync again to continue.';
+}
 
 /** Provider adapters supply LedgerPro's inflow-positive convention.
  *  Round to cents here; do not apply a second sign conversion. */
@@ -100,15 +124,23 @@ async function notifyCompany(companyId: string, title: string, body: string, act
  * Runs one sync for a connection. Safe to call from the webhook, the cron,
  * or the manual "Sync now" button — the lock makes overlapping calls no-ops.
  */
-export async function syncConnection(connectionId: string, trigger: 'webhook' | 'manual' | 'cron'): Promise<SyncOutcome> {
+export async function syncConnection(
+  connectionId: string,
+  trigger: 'webhook' | 'manual' | 'cron',
+  options?: SyncOptions,
+): Promise<SyncOutcome> {
   const started = Date.now();
+  const pageSize = options?.pageSize ?? SYNC_PAGE_SIZE;
+  const maxPages = options?.maxPages ?? SYNC_MAX_PAGES_PER_RUN;
+  const cutoffSeconds = options?.cutoffSeconds ?? (trigger === 'cron' ? CRON_SYNC_CUTOFF_SECONDS : SYNC_CUTOFF_SECONDS);
+  const cutoffMs = cutoffSeconds * 1000;
   const lockTag = `bfsync:${connectionId}`;
   let syncRunId: string | null = null;
   let failureCompany: { companyId: string; institutionName: string; notifyOnFailure: boolean } | null = null;
   const notifications: Array<{ companyId: string; title: string; body: string }> = [];
-  const queueNotification = async (companyId: string, title: string, body: string) => {
-    notifications.push({ companyId, title, body });
-  };
+  const counts = { ...ZERO_OUTCOME };
+  let pages = 0;
+  let stage: 'lease' | 'setup' | 'plaid_fetch' | 'db_commit' | 'finalize' = 'lease';
 
   try {
     // Batch 2B lease claim: short transaction only. The running BankSyncRun
@@ -151,25 +183,69 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
     }, { maxWait: 15000, timeout: 30000 });
     if ('skippedOutcome' in lease) return lease.skippedOutcome;
     const { connection, syncRun, accounts } = lease;
+
+    stage = 'setup';
     const byProviderId = new Map<string, any>(accounts.map((a: any) => [a.providerAccountId, a]));
     const rules = await loadRules(connection.companyId);
     const coaRows = await db.chartOfAccount.findMany({ where: { companyId: connection.companyId, active: true }, select: { id: true, code: true } });
     const coaByCode = new Map(coaRows.map((c) => [c.code, c.id]));
     const accessToken = decryptToken(connection.accessTokenEncrypted);
 
-    const counts = { ...ZERO_OUTCOME };
-    let pages = 0;
-    let cursor = connection.transactionsCursor;
+    let cursor: string | null = connection.transactionsCursor;
+    let partial = false;
+    let hasMore = false;
+    let providerPending = false;
 
-    try {
-      for (;;) {
-        if (Date.now() - started > SYNC_CUTOFF_SECONDS * 1000) throw new Error('Sync exceeded pilot time budget; committed pages kept.');
+    for (;;) {
+      if (Date.now() - started >= cutoffMs) {
+        if (pages > 0) {
+          partial = true;
+          hasMore = true;
+          break;
+        }
+        throw new SyncBudgetError();
+      }
 
-        const page = await syncTransactionsPage({ accessToken, cursor }); // HTTP outside any tx
-        pages += 1;
-        await db.$transaction(async (tx) => {
-        // Batched prefetch of feed links for this page (was findUnique per item).
-        const pageProviderIds = [...page.modified, ...page.added].flatMap((i: any) => [i.providerTransactionId, i.pendingTransactionId].filter(Boolean));
+      stage = 'plaid_fetch';
+      const page = await syncTransactionsPage({ accessToken, cursor, count: pageSize }); // HTTP outside any tx
+
+      // Plaid returns an empty next_cursor with has_more=true and zero rows
+      // while initial historical data is still being assembled by the bank.
+      // Do not overwrite the cursor with "" or burn the page budget spinning.
+      if (
+        page.hasMore &&
+        !page.nextCursor &&
+        page.added.length === 0 &&
+        page.modified.length === 0 &&
+        page.removed.length === 0
+      ) {
+        partial = true;
+        hasMore = true;
+        providerPending = true;
+        break;
+      }
+
+      stage = 'db_commit';
+      const pageCounts = {
+        added: 0,
+        deduped: 0,
+        settled: 0,
+        held: 0,
+        updated: 0,
+        removedMarked: 0,
+        blockedUpdates: 0,
+      };
+      const pageNotifications: Array<{ companyId: string; title: string; body: string }> = [];
+      const nextCursor = page.nextCursor || cursor;
+
+      await db.$transaction(async (tx) => {
+        const mappedModified = page.modified.filter((i: any) => Boolean(byProviderId.get(i.providerAccountId)?.financialAccountId));
+        const mappedAddedRaw = page.added.filter((i: any) => Boolean(byProviderId.get(i.providerAccountId)?.financialAccountId));
+
+        // Batched prefetch of feed links for mapped rows in this page.
+        const pageProviderIds = [...mappedModified, ...mappedAddedRaw].flatMap((i: any) =>
+          [i.providerTransactionId, i.pendingTransactionId].filter(Boolean)
+        );
         const prefetchedLinks = pageProviderIds.length ? await tx.bankFeedTransaction.findMany({
           where: { connectionId, providerTransactionId: { in: pageProviderIds } },
           include: { transaction: { select: { id: true, status: true, reconciledInId: true, voidedAt: true, categoryId: true, appliedRuleId: true, date: true } } },
@@ -182,19 +258,19 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
             where: { connectionId, providerTransactionId: item.transactionId, removedByProviderAt: null },
             data: { removedByProviderAt: new Date() },
           });
-          counts.removedMarked += marked.count;
+          pageCounts.removedMarked += marked.count;
           // Review-stage rows are kept (deletion is a human decision in
           // BF-4's UI); owners get a notification so nothing is lost.
           if (marked.count > 0) {
-            await queueNotification(
-              connection.companyId,
-              'Bank feed: provider removed a transaction',
-              `${connection.institutionName} removed a transaction that is still waiting in Review & match. It has been kept for your decision.`
-            );
+            pageNotifications.push({
+              companyId: connection.companyId,
+              title: 'Bank feed: provider removed a transaction',
+              body: `${connection.institutionName} removed a transaction that is still waiting in Review & match. It has been kept for your decision.`,
+            });
           }
         }
 
-        for (const item of page.modified) {
+        for (const item of mappedModified) {
           const feedAccount = byProviderId.get(item.providerAccountId);
           if (!feedAccount?.financialAccountId) continue;
           const link = linkByKey.get(`${item.providerAccountId}|${item.providerTransactionId}`);
@@ -209,26 +285,95 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
             !['toreview', 'categorized'].includes(row.status) ||
             (accountLockedThrough && (row.date <= accountLockedThrough || new Date(item.date) <= accountLockedThrough))
           ) {
-            counts.blockedUpdates += 1;
-            await queueNotification(
-              connection.companyId,
-              'Bank feed: correction blocked',
-              `${connection.institutionName} changed a transaction that has already been posted or reconciled. Review it manually in the banking screen.`
-            );
+            pageCounts.blockedUpdates += 1;
+            pageNotifications.push({
+              companyId: connection.companyId,
+              title: 'Bank feed: correction blocked',
+              body: `${connection.institutionName} changed a transaction that has already been posted or reconciled. Review it manually in the banking screen.`,
+            });
             continue;
           }
           await tx.transaction.update({
             where: { id: row.id },
             data: { date: new Date(item.date), description: item.description, amount: normalizeFeedAmount(item.amount) },
           });
-          counts.updated += 1;
+          pageCounts.updated += 1;
         }
 
-        for (const item of page.added) {
-          const feedAccount = byProviderId.get(item.providerAccountId);
-          if (!feedAccount || !feedAccount.financialAccountId) continue; // unmapped accounts never feed
-
+        // Pre-normalize mapped additions and batch-prefetch exact dedupe hits
+        // and per-account statement-overlap candidates instead of querying
+        // inside the per-row loop (previously 2N SELECTs per page).
+        const preparedAdded = mappedAddedRaw.map((item) => {
+          const feedAccount = byProviderId.get(item.providerAccountId)!;
           const amount = normalizeFeedAmount(item.amount);
+          const dedupeHash = makeDedupeKey({
+            date: item.date,
+            amount,
+            description: item.description,
+            fitid: item.providerTransactionId,
+          });
+          const hasPendingMatch = Boolean(
+            item.pendingTransactionId &&
+              linkByKey.get(`${item.providerAccountId}|${item.pendingTransactionId}`)?.transaction
+          );
+          return { item, feedAccount, amount, dedupeHash, hasPendingMatch };
+        });
+
+        const nonSettled = preparedAdded.filter((e) => !e.hasPendingMatch);
+        const existingByAccountHash = new Map<string, string>();
+        if (nonSettled.length > 0) {
+          const accountIds = Array.from(new Set(nonSettled.map((e) => e.feedAccount.financialAccountId as string)));
+          const dedupeHashes = Array.from(new Set(nonSettled.map((e) => e.dedupeHash)));
+          const existingRows = await tx.transaction.findMany({
+            where: {
+              companyId: connection.companyId,
+              financialAccountId: { in: accountIds },
+              dedupeHash: { in: dedupeHashes },
+            },
+            select: { id: true, financialAccountId: true, dedupeHash: true },
+          });
+          for (const r of existingRows) {
+            if (r.dedupeHash && r.financialAccountId) {
+              existingByAccountHash.set(`${r.financialAccountId}|${r.dedupeHash}`, r.id);
+            }
+          }
+        }
+
+        const overlapByAccount = new Map<string, Array<{ id: string; date: Date; amount: number; description: string }>>();
+        const dateBoundsByAccount = new Map<string, { min: number; max: number }>();
+        for (const entry of nonSettled) {
+          const faId = entry.feedAccount.financialAccountId as string;
+          if (existingByAccountHash.has(`${faId}|${entry.dedupeHash}`)) continue;
+          const t = new Date(entry.item.date).getTime();
+          const cur = dateBoundsByAccount.get(faId);
+          if (!cur) dateBoundsByAccount.set(faId, { min: t, max: t });
+          else {
+            if (t < cur.min) cur.min = t;
+            if (t > cur.max) cur.max = t;
+          }
+        }
+        for (const [faId, bounds] of dateBoundsByAccount.entries()) {
+          const overlapRows = await tx.transaction.findMany({
+            where: {
+              companyId: connection.companyId,
+              financialAccountId: faId,
+              // Different provider IDs are different transactions, even
+              // when two purchases have identical dates/amounts/descriptions.
+              source: { not: 'feed' },
+              bankFeedTransaction: { is: null },
+              date: { gte: new Date(bounds.min - 2 * DAY_MS), lte: new Date(bounds.max + 2 * DAY_MS) },
+            },
+            select: { id: true, date: true, amount: true, description: true },
+          });
+          overlapByAccount.set(
+            faId,
+            overlapRows.map((c) => ({ ...c, amount: Number(c.amount) })),
+          );
+        }
+        const claimedOverlapIds = new Set<string>();
+
+        for (const entry of preparedAdded) {
+          const { item, feedAccount, amount, dedupeHash } = entry;
           const providerIdKey = {
             providerAccountId: item.providerAccountId,
             providerTransactionId: item.providerTransactionId,
@@ -243,12 +388,12 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
               const lockedThrough = feedAccount.financialAccount?.lockedThrough;
               if (row.reconciledInId || row.voidedAt || !['toreview', 'categorized'].includes(row.status) ||
                 (lockedThrough && (row.date <= lockedThrough || new Date(item.date) <= lockedThrough))) {
-                counts.blockedUpdates += 1;
-                await queueNotification(
-                  connection.companyId,
-                  'Bank feed: settlement blocked',
-                  `${connection.institutionName} settled a transaction that has already been posted or reconciled. Review it manually.`
-                );
+                pageCounts.blockedUpdates += 1;
+                pageNotifications.push({
+                  companyId: connection.companyId,
+                  title: 'Bank feed: settlement blocked',
+                  body: `${connection.institutionName} settled a transaction that has already been posted or reconciled. Review it manually.`,
+                });
                 // Do not create a second row for a blocked settlement.
                 continue;
               } else {
@@ -267,9 +412,9 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
                     },
                     data: { providerTransactionId: item.providerTransactionId, settledAt: new Date() },
                   });
-                  counts.settled += 1;
+                  pageCounts.settled += 1;
                 } catch (e: any) {
-                  if (e?.code === 'P2002') counts.deduped += 1; // settled id already seen
+                  if (e?.code === 'P2002') pageCounts.deduped += 1; // settled id already seen
                   else throw e;
                 }
                 continue;
@@ -277,24 +422,15 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
             }
           }
 
-          const dedupeHash = makeDedupeKey({
-            date: item.date,
-            amount,
-            description: item.description,
-            fitid: item.providerTransactionId,
-          });
-
           // ── 2. Exact dedupe against the shared hash (feeds AND imports).
-          const existing = await tx.transaction.findFirst({
-            where: { companyId: connection.companyId, financialAccountId: feedAccount.financialAccountId, dedupeHash },
-            select: { id: true },
-          });
-          if (existing) {
-            counts.deduped += 1;
+          const accountHashKey = `${feedAccount.financialAccountId}|${dedupeHash}`;
+          const existingId = existingByAccountHash.get(accountHashKey);
+          if (existingId) {
+            pageCounts.deduped += 1;
             await tx.bankFeedTransaction.upsert({
               where: { providerAccountId_providerTransactionId: providerIdKey },
-              create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: existing.id },
-              update: { transactionId: existing.id },
+              create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: existingId },
+              update: { transactionId: existingId },
             });
             continue;
           }
@@ -302,24 +438,16 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
           // ── 3. Statement-overlap comparison (same account, amount and a
           // small date window). High-confidence matches dedupe; ambiguous
           // matches are created but flagged for human review.
-          const overlapCandidates = await tx.transaction.findMany({
-            where: {
-              companyId: connection.companyId,
-              financialAccountId: feedAccount.financialAccountId,
-              // Different provider IDs are different transactions, even
-              // when two purchases have identical dates/amounts/descriptions.
-              source: { not: 'feed' },
-              bankFeedTransaction: { is: null },
-              date: { gte: new Date(new Date(item.date).getTime() - 2 * DAY_MS), lte: new Date(new Date(item.date).getTime() + 2 * DAY_MS) },
-            },
-            select: { id: true, date: true, amount: true, description: true },
-          });
+          const overlapCandidates = (overlapByAccount.get(feedAccount.financialAccountId!) ?? []).filter(
+            (c) => !claimedOverlapIds.has(c.id),
+          );
           const overlap = classifyOverlap(
             { date: new Date(item.date), amount, description: item.description },
-            overlapCandidates.map((c) => ({ ...c, amount: Number(c.amount) }))
+            overlapCandidates,
           );
           if (overlap.verdict === 'duplicate' && overlap.matchId) {
-            counts.deduped += 1;
+            claimedOverlapIds.add(overlap.matchId);
+            pageCounts.deduped += 1;
             await tx.bankFeedTransaction.upsert({
               where: { providerAccountId_providerTransactionId: providerIdKey },
               create: { connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: overlap.matchId, overlapCandidate: true },
@@ -369,48 +497,104 @@ export async function syncConnection(connectionId: string, trigger: 'webhook' | 
               overlapCandidate: overlap.verdict === 'ambiguous',
             },
           });
-          counts.added += 1;
-          if (overlap.verdict === 'ambiguous') counts.held += 1;
+          existingByAccountHash.set(accountHashKey, row.id);
+          pageCounts.added += 1;
+          if (overlap.verdict === 'ambiguous') pageCounts.held += 1;
         }
 
-        // This update is provisional until the entire batch commits.
-        cursor = page.nextCursor;
-        await tx.bankConnection.update({ where: { id: connectionId }, data: { transactionsCursor: cursor, lastSyncAt: new Date() } });
-        }, { maxWait: 15000, timeout: 30000 }); // page rows + cursor commit atomically
+        // Advance cursor atomically with this page's rows. Never overwrite a
+        // valid cursor with an empty string.
+        await tx.bankConnection.update({
+          where: { id: connectionId },
+          data: {
+            ...(nextCursor ? { transactionsCursor: nextCursor } : {}),
+            lastSyncAt: new Date(),
+          },
+        });
+      }, { maxWait: 15000, timeout: 30000 }); // page rows + cursor commit atomically
 
-        if (!page.hasMore) break;
-        if (pages >= MAX_PAGES_PER_RUN) throw new Error('Sync exceeded pilot page budget; committed pages kept, resume from last cursor.');
+      // Page committed — fold its counts, cursor, and notifications into run state.
+      cursor = nextCursor;
+      pages += 1;
+      counts.added += pageCounts.added;
+      counts.deduped += pageCounts.deduped;
+      counts.settled += pageCounts.settled;
+      counts.held += pageCounts.held;
+      counts.updated += pageCounts.updated;
+      counts.removedMarked += pageCounts.removedMarked;
+      counts.blockedUpdates += pageCounts.blockedUpdates;
+      notifications.push(...pageNotifications);
+
+      if (!page.hasMore) break;
+      if (pages >= maxPages || Date.now() - started >= cutoffMs) {
+        partial = true;
+        hasMore = true;
+        break;
       }
-    } catch (error) {
-      // Let the complete batch roll back, including its cursor, before recording failure.
-      throw error;
     }
 
+    stage = 'finalize';
+    const partialMessage = partial ? buildPartialMessage(counts, providerPending) : undefined;
     await db.bankSyncRun.update({
       where: { id: syncRun.id },
-      data: { status: 'success', finishedAt: new Date(), addedCount: counts.added, dedupedCount: counts.deduped },
+      data: {
+        status: 'success',
+        finishedAt: new Date(),
+        addedCount: counts.added,
+        dedupedCount: counts.deduped,
+        error: partialMessage ?? null,
+      },
     });
     // A successful authenticated provider read confirms reconnect succeeded.
     if (connection.status === 'login_required' || connection.status === 'error') {
       await db.bankConnection.update({ where: { id: connectionId }, data: { status: 'active' } });
     }
 
-    const outcome = { ...counts, syncRunId: syncRun.id, pages };
-    // A rolled-back batch must not leave misleading correction notifications.
+    const outcome: SyncOutcome = {
+      ...counts,
+      syncRunId: syncRun.id,
+      pages,
+      partial,
+      hasMore,
+      ...(partialMessage ? { message: partialMessage } : {}),
+    };
+    // Only notifications from committed pages are emitted.
     for (const notice of notifications) await notifyCompany(notice.companyId, notice.title, notice.body);
     return outcome;
   } catch (error) {
-    // Lease run persists; mark it failed. Earlier pages already committed.
+    const classified = classifySyncError(error);
+    console.error('[bf-sync] sync failed', {
+      connectionId,
+      syncRunId,
+      trigger,
+      stage,
+      code: classified.code,
+      ...(classified.providerCode ? { providerCode: classified.providerCode } : {}),
+      ...(classified.prismaCode ? { prismaCode: classified.prismaCode } : {}),
+      ...(classified.httpStatus ? { httpStatus: classified.httpStatus } : {}),
+      pagesCommitted: pages,
+      added: counts.added,
+      deduped: counts.deduped,
+      elapsedMs: Date.now() - started,
+    });
+    // Lease run persists; mark it failed with committed counts and safe error code.
     if (syncRunId && failureCompany) {
       const company = failureCompany as { companyId: string; institutionName: string; notifyOnFailure: boolean };
       try {
-        await db.bankSyncRun.update({ where: { id: syncRunId }, data: {
-          status: 'failed', finishedAt: new Date(),
-          error: 'Sync failed; committed pages and cursor kept, resume on retry.',
-        } });
+        await db.bankSyncRun.update({
+          where: { id: syncRunId },
+          data: {
+            status: 'failed',
+            finishedAt: new Date(),
+            addedCount: counts.added,
+            dedupedCount: counts.deduped,
+            error: classified.userMessage,
+          },
+        });
       } catch { console.error('[bf-sync] could not persist failure record'); }
-      if (company.notifyOnFailure) await notifyCompany(company.companyId, 'Bank feed: sync failed',
-        'The bank feed could not synchronize. Committed pages were kept; retry resumes from the last cursor.');
+      if (company.notifyOnFailure) {
+        await notifyCompany(company.companyId, 'Bank feed: sync failed', classified.userMessage);
+      }
     }
     throw error;
   }

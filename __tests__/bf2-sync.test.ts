@@ -43,7 +43,19 @@ jest.mock('@/lib/db', () => ({
         bankFeedAccount: { findMany: (...a: unknown[]) => mockFeedAccountFindMany(...a) },
         transaction: {
           findFirst: (...a: unknown[]) => mockTxFindFirst(...a),
-          findMany: (...a: unknown[]) => mockTxFindMany(...a),
+          findMany: async (args: any) => {
+            if (args?.where?.dedupeHash?.in) {
+              const hit = await mockTxFindFirst(args);
+              if (!hit) return [];
+              const faId = args.where.financialAccountId?.in?.[0] ?? 'fa-1';
+              return (args.where.dedupeHash.in as string[]).map((hash) => ({
+                id: hit.id,
+                financialAccountId: faId,
+                dedupeHash: hash,
+              }));
+            }
+            return mockTxFindMany(args);
+          },
           create: (...a: unknown[]) => mockTxCreate(...a),
           update: (...a: unknown[]) => mockTxUpdate(...a),
         },
@@ -68,7 +80,7 @@ jest.mock('@/lib/bank-feed/crypto', () => ({
   decryptToken: jest.fn().mockReturnValue('decrypted-token'),
 }));
 
-import { syncConnection } from '@/lib/bank-feed/sync';
+import { syncConnection, SYNC_MAX_PAGES_PER_RUN } from '@/lib/bank-feed/sync';
 
 const connection = {
   id: 'conn-1',
@@ -120,11 +132,22 @@ describe('BF-2 sync', () => {
     expect(mockConnectionUpdate).not.toHaveBeenCalled();
   });
 
-  test('pagination budget fails after committed pages and records failure on lease run', async () => {
-    mockSyncPage.mockResolvedValue(page({ hasMore: true }));
-    await expect(syncConnection('conn-1', 'manual')).rejects.toThrow('page budget');
-    expect(mockSyncPage).toHaveBeenCalledTimes(8);
-    expect(mockSyncRunUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) }));
+  test('pagination budget commits completed pages and returns resumable partial success', async () => {
+    mockSyncPage.mockResolvedValue(page({ hasMore: true, nextCursor: 'cursor-page' }));
+    const outcome = await syncConnection('conn-1', 'manual');
+    expect(outcome.partial).toBe(true);
+    expect(outcome.hasMore).toBe(true);
+    expect(outcome.pages).toBe(SYNC_MAX_PAGES_PER_RUN);
+    expect(outcome.message).toMatch(/sync again to continue/i);
+    expect(mockSyncPage).toHaveBeenCalledTimes(SYNC_MAX_PAGES_PER_RUN);
+    expect(mockSyncRunUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'success',
+          error: expect.stringMatching(/sync again to continue/i),
+        }),
+      }),
+    );
   });
 
   test('added rows become review-queue transactions with the shared dedupe key — and no journal entries', async () => {
