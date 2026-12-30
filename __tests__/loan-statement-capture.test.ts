@@ -178,9 +178,10 @@ describe('Azure loan statement provider — shared transport, fake fetch', () =>
   });
 
   test('no env → no provider (the unavailable state depends on it)', () => {
-    expect(createAzureLoanStatementProviderFromEnv({})).toBeNull();
-    expect(resolveLoanStatementProvider({})).toBeNull();
+    expect(createAzureLoanStatementProviderFromEnv({ NODE_ENV: 'test' })).toBeNull();
+    expect(resolveLoanStatementProvider({ NODE_ENV: 'test' })).toBeNull();
     const provider = resolveLoanStatementProvider({
+      NODE_ENV: 'test',
       AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT: 'https://di.example',
       AZURE_DOCUMENT_INTELLIGENCE_KEY: 'k',
     });

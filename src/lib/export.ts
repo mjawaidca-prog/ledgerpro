@@ -3,7 +3,211 @@
  * All money values are wrapped in Number() to handle Prisma Decimal objects.
  */
 
-function fmt(val: any): string {
+type MoneyLike = number | string | { toString(): string } | null | undefined;
+type DateLike = Date | string;
+
+interface TrialBalanceRowLike {
+  code: string;
+  name: string;
+  type: string;
+  gifiCode?: string | null;
+  debit?: MoneyLike;
+  credit?: MoneyLike;
+  priorDebit?: MoneyLike;
+  priorCredit?: MoneyLike;
+}
+
+interface TrialBalanceSectionLike {
+  rows?: TrialBalanceRowLike[];
+  priorTotalDebit?: MoneyLike;
+  priorTotalCredit?: MoneyLike;
+}
+
+interface TrialBalanceDataLike {
+  rows?: TrialBalanceRowLike[];
+  sections?: Record<string, TrialBalanceSectionLike>;
+  period?: { asOf?: string };
+  asOf?: string;
+  totalDebits?: MoneyLike;
+  totalCredits?: MoneyLike;
+  comparisonMode?: string;
+  prior?: {
+    rows?: TrialBalanceRowLike[];
+    totalDebits?: MoneyLike;
+    totalCredits?: MoneyLike;
+  };
+}
+
+interface BalanceSheetAccountLike {
+  code: string;
+  name: string;
+  balance?: MoneyLike;
+  priorBalance?: MoneyLike;
+}
+
+interface BalanceSheetGroupLike {
+  accounts?: BalanceSheetAccountLike[];
+  total?: MoneyLike;
+  priorTotal?: MoneyLike;
+}
+
+interface BalanceSheetDataLike {
+  period?: { asOf?: string };
+  sections?: {
+    assets?: {
+      current?: BalanceSheetGroupLike;
+      nonCurrent?: BalanceSheetGroupLike;
+      total?: MoneyLike;
+      priorTotal?: MoneyLike;
+    };
+    liabilities?: {
+      current?: BalanceSheetGroupLike;
+      nonCurrent?: BalanceSheetGroupLike;
+      total?: MoneyLike;
+      priorTotal?: MoneyLike;
+    };
+    equity?: Record<string, BalanceSheetGroupLike>;
+    totalEquity?: MoneyLike;
+    priorTotalEquity?: MoneyLike;
+    totalLiabilitiesAndEquity?: MoneyLike;
+    priorTotalLiabilitiesAndEquity?: MoneyLike;
+  };
+}
+
+interface GlRowLike {
+  glAccountCode?: string;
+  date: DateLike;
+  description: string;
+  sourceType: string;
+  sourceId?: string | null;
+  debit: number;
+  credit: number;
+  balance?: MoneyLike;
+}
+
+interface GlDataLike {
+  account?: { code?: string; name?: string; type?: string } | null;
+  rows?: GlRowLike[];
+}
+
+interface InvoiceExportLike {
+  id: string;
+  customer?: { name?: string | null; companyName?: string | null } | null;
+  issueDate: DateLike;
+  dueDate: DateLike;
+  status: string;
+  subtotal?: MoneyLike;
+  taxAmount?: MoneyLike;
+  total?: MoneyLike;
+  paidAmount?: MoneyLike;
+}
+
+interface BillExportLike {
+  id: string;
+  vendor?: { name?: string | null } | null;
+  billDate: DateLike;
+  dueDate?: DateLike | null;
+  status: string;
+  total?: MoneyLike;
+  paidAmount?: MoneyLike;
+}
+
+interface ContactExportLike {
+  name: string;
+  companyName?: string | null;
+  type: string;
+  email?: string | null;
+  phone?: string | null;
+  status: string;
+  outstandingBalance?: MoneyLike;
+}
+
+interface TransactionExportLike {
+  date: DateLike;
+  description: string;
+  merchant?: string | null;
+  amount?: MoneyLike;
+  category?: { name?: string | null } | null;
+  status: string;
+  account?: { name?: string | null } | null;
+}
+
+interface AccountExportLike {
+  code: string;
+  name: string;
+  type: string;
+  detailType?: string | null;
+  balance?: MoneyLike;
+  active?: boolean;
+}
+
+interface PandLRowLike {
+  name: string;
+  amount: number;
+  priorAmount?: number;
+  changePct?: number;
+}
+
+interface PandLSectionLike {
+  rows: PandLRowLike[];
+  total: number;
+  priorTotal?: number;
+  changePct?: number;
+}
+
+interface PandLSummaryLike {
+  amount: number;
+  priorAmount?: number;
+  changePct?: number;
+}
+
+interface PandLDataLike {
+  period?: { startDate?: string };
+  sections: {
+    income: PandLSectionLike;
+    cogs: PandLSectionLike;
+    grossProfit: PandLSummaryLike;
+    operatingExpenses: PandLSectionLike;
+    netIncome: PandLSummaryLike;
+  };
+}
+
+interface ConsolidatedEntityLike {
+  companyId: string;
+  code: string;
+}
+
+interface ConsolidatedLineLike {
+  code: string;
+  name: string;
+  byEntity?: Record<string, MoneyLike>;
+  elimination?: MoneyLike;
+  consolidated?: MoneyLike;
+}
+
+interface ConsolidatedSectionLike {
+  label: string;
+  lines: ConsolidatedLineLike[];
+  totals?: {
+    byEntity?: Record<string, MoneyLike>;
+    elimination?: MoneyLike;
+    consolidated?: MoneyLike;
+  };
+}
+
+interface ConsolidatedReportDataLike {
+  statement?: string;
+  period?: { asOf?: string };
+  entities?: ConsolidatedEntityLike[];
+  sections?: ConsolidatedSectionLike[];
+  grandTotal?: {
+    byEntity?: Record<string, MoneyLike>;
+    elimination?: MoneyLike;
+    consolidated?: MoneyLike;
+  };
+}
+
+function fmt(val: MoneyLike): string {
   if (val === null || val === undefined) return '';
   return Number(val).toFixed(2);
 }
@@ -33,27 +237,27 @@ const TB_TYPE_ORDER = ['asset', 'liability', 'equity', 'income', 'expense'];
  * `period.asOf`); the legacy flat `rows`/`asOf` shape is still accepted
  * so older callers keep working.
  */
-function flattenTrialBalanceRows(data: any): any[] {
+function flattenTrialBalanceRows(data: TrialBalanceDataLike): TrialBalanceRowLike[] {
   if (Array.isArray(data?.rows)) return data.rows;
   const sections = data?.sections || {};
   const orderedTypes = [
     ...TB_TYPE_ORDER.filter((t) => sections[t]),
     ...Object.keys(sections).filter((t) => !TB_TYPE_ORDER.includes(t)),
   ];
-  const flat: any[] = [];
+  const flat: TrialBalanceRowLike[] = [];
   for (const type of orderedTypes) {
     for (const r of sections[type]?.rows || []) flat.push(r);
   }
   return flat;
 }
 
-function trialBalanceAsOf(data: any): string {
+function trialBalanceAsOf(data: TrialBalanceDataLike): string {
   return data?.period?.asOf ?? data?.asOf ?? '';
 }
 
-export function exportTrialBalance(data: any): void {
+export function exportTrialBalance(data: TrialBalanceDataLike): void {
   const headers = ['Code', 'Account', 'Type', 'Debit', 'Credit'];
-  const rows = flattenTrialBalanceRows(data).map((r: any) => [r.code, r.name, r.type, fmt(r.debit), fmt(r.credit)]);
+  const rows = flattenTrialBalanceRows(data).map((r) => [r.code, r.name, r.type, fmt(r.debit), fmt(r.credit)]);
   rows.push(['', 'TOTALS', '', fmt(data.totalDebits), fmt(data.totalCredits)]);
   downloadCSV(`trial-balance-${trialBalanceAsOf(data)}.csv`, headers, rows);
 }
@@ -65,7 +269,7 @@ export function exportTrialBalance(data: any): void {
  * without a GIFI code export with a blank cell rather than blocking the
  * export, since the accountant may map GIFI codes inside CaseWare itself.
  */
-export function exportCaseWareTrialBalance(data: any): void {
+export function exportCaseWareTrialBalance(data: TrialBalanceDataLike): void {
   // The reports API folds prior-period figures into each row
   // (priorDebit/priorCredit) whenever a comparison mode is active; the
   // legacy shape carried them in a separate `prior` payload instead.
@@ -73,12 +277,12 @@ export function exportCaseWareTrialBalance(data: any): void {
   const headers = ['Account Number', 'Description', 'GIFI Code', 'Type', 'Debit', 'Credit'];
   if (hasPrior) headers.push('Prior Year Debit', 'Prior Year Credit');
 
-  const priorByCode = new Map((data.prior?.rows || []).map((r: any) => [r.code, r]));
+  const priorByCode = new Map<string, TrialBalanceRowLike>((data.prior?.rows || []).map((r) => [r.code, r]));
 
-  const rows = flattenTrialBalanceRows(data).map((r: any) => {
+  const rows = flattenTrialBalanceRows(data).map((r) => {
     const row = [r.code, r.name, r.gifiCode || '', r.type, fmt(r.debit), fmt(r.credit)];
     if (hasPrior) {
-      const p: any = priorByCode.get(r.code);
+      const p = priorByCode.get(r.code);
       row.push(fmt(p?.debit ?? r.priorDebit ?? 0), fmt(p?.credit ?? r.priorCredit ?? 0));
     }
     return row;
@@ -86,15 +290,17 @@ export function exportCaseWareTrialBalance(data: any): void {
 
   const totalsRow = ['', 'TOTALS', '', '', fmt(data.totalDebits), fmt(data.totalCredits)];
   if (hasPrior) {
-    let priorTotalDebits = data.prior?.totalDebits;
-    let priorTotalCredits = data.prior?.totalCredits;
+    let priorTotalDebits: MoneyLike = data.prior?.totalDebits;
+    let priorTotalCredits: MoneyLike = data.prior?.totalCredits;
     if (priorTotalDebits === undefined || priorTotalCredits === undefined) {
-      priorTotalDebits = 0;
-      priorTotalCredits = 0;
-      for (const section of Object.values<any>(data.sections || {})) {
-        priorTotalDebits += Number(section?.priorTotalDebit ?? 0);
-        priorTotalCredits += Number(section?.priorTotalCredit ?? 0);
+      let sumDebits = 0;
+      let sumCredits = 0;
+      for (const section of Object.values(data.sections || {})) {
+        sumDebits += Number(section?.priorTotalDebit ?? 0);
+        sumCredits += Number(section?.priorTotalCredit ?? 0);
       }
+      priorTotalDebits = sumDebits;
+      priorTotalCredits = sumCredits;
     }
     totalsRow.push(fmt(priorTotalDebits), fmt(priorTotalCredits));
   }
@@ -108,14 +314,14 @@ export function exportCaseWareTrialBalance(data: any): void {
  * the on-screen statement (Assets / Liabilities / Equity), one account
  * per row with current and prior-period balances.
  */
-export function exportBalanceSheet(data: any): void {
+export function exportBalanceSheet(data: BalanceSheetDataLike): void {
   const headers = ['Section', 'Code', 'Account', 'Balance', 'Prior Balance'];
   const rows: string[][] = [];
 
-  const pushAccounts = (section: string, accounts: any[]) => {
+  const pushAccounts = (section: string, accounts?: BalanceSheetAccountLike[]) => {
     for (const a of accounts || []) rows.push([section, a.code, a.name, fmt(a.balance), fmt(a.priorBalance ?? 0)]);
   };
-  const pushTotal = (label: string, total: any, priorTotal: any) => {
+  const pushTotal = (label: string, total: MoneyLike, priorTotal: MoneyLike) => {
     rows.push([label, '', '', fmt(total), fmt(priorTotal ?? 0)]);
   };
 
@@ -137,7 +343,7 @@ export function exportBalanceSheet(data: any): void {
   rows.push(['', '', '', '', '']);
 
   rows.push(['EQUITY', '', '', '', '']);
-  for (const [groupKey, group] of Object.entries<any>(s.equity || {})) {
+  for (const [groupKey, group] of Object.entries(s.equity || {})) {
     // Same label the report page renders for each equity bucket key.
     const groupName = groupKey.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
     pushAccounts(groupName, group?.accounts);
@@ -164,10 +370,13 @@ export async function exportTbGifiTrialBalance(asOf: string): Promise<{ unmapped
   const res = await fetch(`/api/reports/trial-balance/tb-gifi?asOf=${asOf}`);
   if (!res.ok) {
     let message = 'Failed to generate the tb-gifi/1 export.';
-    try { const j = await res.json(); if (j?.error) message = j.error; } catch { /* keep default */ }
+    try {
+      const j = (await res.json()) as { error?: string };
+      if (j?.error) message = j.error;
+    } catch { /* keep default */ }
     throw new Error(message);
   }
-  const payload = await res.json();
+  const payload = (await res.json()) as { accounts?: Array<{ gifiCode?: string | null }> };
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -179,18 +388,18 @@ export async function exportTbGifiTrialBalance(asOf: string): Promise<{ unmapped
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 
-  const accounts: any[] = Array.isArray(payload?.accounts) ? payload.accounts : [];
+  const accounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
   return {
     unmappedCount: accounts.filter((a) => a.gifiCode === null).length,
     accountCount: accounts.length,
   };
 }
 
-export function exportGL(data: any): void {
+export function exportGL(data: GlDataLike): void {
   // Account code + name on every row: the CSV must identify whose ledger
   // it is once it leaves the app (previously only the filename hinted).
   const headers = ['Account Code', 'Account', 'Date', 'Description', 'Source', 'Debit', 'Credit', 'Balance'];
-  const rows = (data.rows || []).map((r: any) => [
+  const rows = (data.rows || []).map((r) => [
     data.account?.code || r.glAccountCode || '',
     data.account?.name || '',
     new Date(r.date).toLocaleDateString(undefined, { timeZone: 'UTC' }),
@@ -203,16 +412,16 @@ export function exportGL(data: any): void {
   downloadCSV(`general-ledger-${data.account?.code || 'all'}.csv`, headers, rows);
 }
 
-export function exportReport(data: any[], filename: string, headers: string[], mapFn: (row: any) => string[]): void {
+export function exportReport<T>(data: T[], filename: string, headers: string[], mapFn: (row: T) => string[]): void {
   const rows = data.map(mapFn);
   downloadCSV(filename, headers, rows);
 }
 
 // ─── Entity-specific export functions ───
 
-export function exportInvoices(invoices: any[]): void {
+export function exportInvoices(invoices: InvoiceExportLike[]): void {
   const headers = ['Invoice #', 'Customer', 'Issue Date', 'Due Date', 'Status', 'Subtotal', 'Tax', 'Total', 'Paid'];
-  const rows = invoices.map((i: any) => [
+  const rows = invoices.map((i) => [
     i.id, i.customer?.name || i.customer?.companyName || '',
     new Date(i.issueDate).toLocaleDateString(),
     new Date(i.dueDate).toLocaleDateString(),
@@ -221,46 +430,46 @@ export function exportInvoices(invoices: any[]): void {
   downloadCSV(`invoices-export.csv`, headers, rows);
 }
 
-export function exportBills(bills: any[]): void {
+export function exportBills(bills: BillExportLike[]): void {
   const headers = ['Bill #', 'Vendor', 'Date', 'Due Date', 'Status', 'Total', 'Paid'];
-  const rows = bills.map((b: any) => [
+  const rows = bills.map((b) => [
     b.id, b.vendor?.name || '', new Date(b.billDate).toLocaleDateString(),
     b.dueDate ? new Date(b.dueDate).toLocaleDateString() : '', b.status, fmt(b.total), fmt(b.paidAmount),
   ]);
   downloadCSV(`bills-export.csv`, headers, rows);
 }
 
-export function exportContacts(contacts: any[]): void {
+export function exportContacts(contacts: ContactExportLike[]): void {
   const headers = ['Name', 'Company', 'Type', 'Email', 'Phone', 'Status', 'Outstanding'];
-  const rows = contacts.map((c: any) => [
+  const rows = contacts.map((c) => [
     c.name, c.companyName || '', c.type, c.email || '', c.phone || '', c.status, fmt(c.outstandingBalance),
   ]);
   downloadCSV(`contacts-export.csv`, headers, rows);
 }
 
-export function exportTransactions(transactions: any[]): void {
+export function exportTransactions(transactions: TransactionExportLike[]): void {
   const headers = ['Date', 'Description', 'Merchant', 'Amount', 'Category', 'Status', 'Account'];
-  const rows = transactions.map((t: any) => [
+  const rows = transactions.map((t) => [
     new Date(t.date).toLocaleDateString(undefined, { timeZone: 'UTC' }), t.description, t.merchant || '',
     fmt(t.amount), t.category?.name || '', t.status, t.account?.name || '',
   ]);
   downloadCSV(`transactions-export.csv`, headers, rows);
 }
 
-export function exportChartOfAccounts(accounts: any[]): void {
+export function exportChartOfAccounts(accounts: AccountExportLike[]): void {
   const headers = ['Code', 'Name', 'Type', 'Detail Type', 'Balance', 'Active'];
-  const rows = accounts.map((a: any) => [
+  const rows = accounts.map((a) => [
     a.code, a.name, a.type, a.detailType || '', fmt(a.balance), a.active ? 'Yes' : 'No',
   ]);
   downloadCSV(`chart-of-accounts.csv`, headers, rows);
 }
 
-export function exportPandL(data: any, ext: 'csv' | 'xls' = 'csv'): void {
+export function exportPandL(data: PandLDataLike, ext: 'csv' | 'xls' = 'csv'): void {
   const sections = data.sections;
   const headers = ['Account', 'Amount', 'Prior Amount', '% Change'];
   const rows: string[][] = [];
 
-  const push = (label: string, amount: number, prior: number, pct: number) => {
+  const push = (label: string, amount: number, prior?: number, pct?: number) => {
     rows.push([label, fmt(amount), prior ? fmt(prior) : '', pct ? `${pct.toFixed(1)}%` : '']);
   };
 
@@ -299,9 +508,9 @@ export function exportPandL(data: any, ext: 'csv' | 'xls' = 'csv'): void {
  * Export a consolidated (multi-company) report — one column per entity,
  * plus Eliminations and Consolidated. Same figures as the screen.
  */
-export function exportConsolidatedReport(data: any, ext: 'csv' | 'xls' = 'csv'): void {
+export function exportConsolidatedReport(data: ConsolidatedReportDataLike, ext: 'csv' | 'xls' = 'csv'): void {
   const entities = data.entities || [];
-  const headers = ['Code', 'Account', ...entities.map((e: any) => e.code), 'Eliminations', 'Consolidated'];
+  const headers = ['Code', 'Account', ...entities.map((e) => e.code), 'Eliminations', 'Consolidated'];
 
   const rows: string[][] = [];
 
@@ -311,7 +520,7 @@ export function exportConsolidatedReport(data: any, ext: 'csv' | 'xls' = 'csv'):
       rows.push([
         line.code,
         line.name,
-        ...entities.map((e: any) => fmt(line.byEntity?.[e.companyId] ?? 0)),
+        ...entities.map((e) => fmt(line.byEntity?.[e.companyId] ?? 0)),
         fmt(line.elimination),
         fmt(line.consolidated),
       ]);
@@ -319,7 +528,7 @@ export function exportConsolidatedReport(data: any, ext: 'csv' | 'xls' = 'csv'):
     rows.push([
       `Total ${section.label}`,
       '',
-      ...entities.map((e: any) => fmt(section.totals?.byEntity?.[e.companyId] ?? 0)),
+      ...entities.map((e) => fmt(section.totals?.byEntity?.[e.companyId] ?? 0)),
       fmt(section.totals?.elimination ?? 0),
       fmt(section.totals?.consolidated ?? 0),
     ]);
@@ -329,7 +538,7 @@ export function exportConsolidatedReport(data: any, ext: 'csv' | 'xls' = 'csv'):
   rows.push([
     'Totals',
     '',
-    ...entities.map((e: any) => fmt(data.grandTotal?.byEntity?.[e.companyId] ?? 0)),
+    ...entities.map((e) => fmt(data.grandTotal?.byEntity?.[e.companyId] ?? 0)),
     fmt(data.grandTotal?.elimination ?? 0),
     fmt(data.grandTotal?.consolidated ?? 0),
   ]);

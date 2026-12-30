@@ -31,7 +31,7 @@ jest.mock('@/lib/db', () => ({
     notification: { create: (...a: unknown[]) => mockNotificationCreate(...a) },
     // Failure marking runs outside the transaction on the db-level client.
     bankSyncRun: { update: (...a: unknown[]) => mockSyncRunUpdate(...a), create: (...a: unknown[]) => mockSyncRunCreate(...a) },
-    $transaction: (fn: unknown) =>
+    $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
         $queryRaw: (...a: unknown[]) => mockTxQueryRaw(...a),
         bankConnection: { findUniqueOrThrow: (...a: unknown[]) => mockConnectionFindUniqueOrThrow(...a), update: (...a: unknown[]) => mockConnectionUpdate(...a) },

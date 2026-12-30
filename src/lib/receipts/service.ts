@@ -6,6 +6,7 @@
  * payload for the existing split endpoint (see attachReceipt).
  */
 import { createHash, randomBytes } from 'node:crypto';
+import type { Prisma, ReceiptStatus } from '@prisma/client';
 import { db } from '@/lib/db';
 import { accountLockedGuard, closedPeriodGuard } from '@/lib/api-helpers';
 import { makeDedupeKey } from '@/lib/banking/dedupe';
@@ -19,25 +20,71 @@ import { parseReceiptText } from './parse';
 import { suggestForReceipt, buildReceiptSplit, type ReceiptSuggestion } from './suggest';
 import { matchStatesForReceipts } from './match-server';
 
+interface ExtractionFieldValue {
+  value?: string | null;
+  confidence?: number | null;
+}
+
+interface ExtractionFieldsShape {
+  vendor?: ExtractionFieldValue;
+  date?: ExtractionFieldValue;
+  total?: ExtractionFieldValue;
+  taxAmount?: ExtractionFieldValue;
+  currency?: ExtractionFieldValue;
+  lineItems?: unknown[];
+}
+
+export interface ReceiptRecordLike {
+  id: string;
+  companyId: string;
+  transactionId?: string | null;
+  originalFileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  status: string;
+  ocrStatus: string;
+  ocrMerchant?: string | null;
+  ocrDate?: Date | string | null;
+  ocrTotal?: unknown;
+  ocrSubtotal?: unknown;
+  ocrTaxAmount?: unknown;
+  ocrConfidence?: unknown;
+  suggestedCategoryId?: string | null;
+  suggestedCategory?: { code: string } | null;
+  suggestedSource?: string | null;
+  extractionStatus?: string | null;
+  extractionProvider?: string | null;
+  extractionError?: string | null;
+  extractionFields?: unknown;
+  draftBillId?: string | null;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+}
+
+export type SerializedReceipt = ReturnType<typeof serializeReceipt>;
+
 /**
  * Attach each receipt's match-proposal state (confirmed / proposed /
  * none) for the inbox UI. Best-effort by contract, like the AI
  * extraction: a matching failure (or the rejection table not being
  * migrated yet) must never fail the receipt list itself.
  */
-async function withMatchStates(companyId: string, rows: any[], serialized: any[]) {
+async function withMatchStates(companyId: string, rows: ReceiptRecordLike[], serialized: SerializedReceipt[]) {
   try {
     const states = await matchStatesForReceipts(companyId, rows);
-    return serialized.map((s) => ({ ...s, matchProposal: states.get(s.id) ?? { state: 'none' } }));
+    return serialized.map((s) => ({ ...s, matchProposal: states.get(s.id) ?? { state: 'none' as const } }));
   } catch {
-    return serialized.map((s) => ({ ...s, matchProposal: { state: 'none' } }));
+    return serialized.map((s) => ({ ...s, matchProposal: { state: 'none' as const } }));
   }
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
 /** API-safe receipt shape: metadata + suggestion fields, never the bytes. */
-export function serializeReceipt(r: any) {
+export function serializeReceipt(r: ReceiptRecordLike) {
+  const fields = (r.extractionFields && typeof r.extractionFields === 'object'
+    ? (r.extractionFields as ExtractionFieldsShape)
+    : null);
   return {
     id: r.id,
     companyId: r.companyId,
@@ -61,17 +108,17 @@ export function serializeReceipt(r: any) {
     extractionStatus: r.extractionStatus ?? 'pending',
     extractionProvider: r.extractionProvider ?? null,
     extractionError: r.extractionError ?? null,
-    fieldConfidences: r.extractionFields
+    fieldConfidences: fields
       ? {
-          vendor: r.extractionFields.vendor?.confidence ?? null,
-          date: r.extractionFields.date?.confidence ?? null,
-          total: r.extractionFields.total?.confidence ?? null,
-          taxAmount: r.extractionFields.taxAmount?.confidence ?? null,
-          currency: r.extractionFields.currency?.confidence ?? null,
+          vendor: fields.vendor?.confidence ?? null,
+          date: fields.date?.confidence ?? null,
+          total: fields.total?.confidence ?? null,
+          taxAmount: fields.taxAmount?.confidence ?? null,
+          currency: fields.currency?.confidence ?? null,
         }
       : null,
-    extractedCurrency: r.extractionFields?.currency?.value ?? null,
-    extractedLineItems: Array.isArray(r.extractionFields?.lineItems) ? r.extractionFields.lineItems : [],
+    extractedCurrency: fields?.currency?.value ?? null,
+    extractedLineItems: Array.isArray(fields?.lineItems) ? fields.lineItems : [],
     draftBillId: r.draftBillId ?? null,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
@@ -114,16 +161,28 @@ export async function createReceiptFromUpload(args: {
       loadActiveCategorizationRules(db, args.companyId).catch(() => []),
       db.bankRule.findMany({ where: { companyId: args.companyId }, orderBy: { order: 'asc' } }).catch(() => []),
     ]);
-    const bankRules = (bankRuleRows as any[]).map((r) => ({
-      ...r,
+    const bankRules: BankRuleLike[] = bankRuleRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      order: r.order,
+      op: r.op,
+      value: r.value,
+      anyOf: r.anyOf,
+      scope: r.scope as BankRuleLike['scope'],
+      setCategoryCode: r.setCategoryCode,
+      setTaxCode: r.setTaxCode,
       setTaxRate: r.setTaxRate === null || r.setTaxRate === undefined ? null : Number(r.setTaxRate),
-    })) as BankRuleLike[];
+      setTaxInclusive: r.setTaxInclusive,
+      setContactId: r.setContactId,
+      autoPost: r.autoPost,
+      enabled: r.enabled,
+    }));
     suggestion = suggestForReceipt({
       merchant: parsed.merchant,
       total: parsed.total,
       province: company?.province ?? null,
       receiptTaxAmount: parsed.taxAmount,
-      categorizationRules: catRules as any,
+      categorizationRules: catRules,
       bankRules,
     });
   }
@@ -138,7 +197,7 @@ export async function createReceiptFromUpload(args: {
     suggestedCategoryId = coa?.id ?? null;
   }
 
-  const receipt = await (db as any).receipt.create({
+  const receipt = await db.receipt.create({
     data: {
       companyId: args.companyId,
       originalFileName: args.fileName.slice(0, 200),
@@ -171,7 +230,7 @@ export async function createReceiptFromUpload(args: {
   // here and the receipt simply keeps its text-pipeline read.
   try {
     await runReceiptExtraction({ companyId: args.companyId, receiptId: receipt.id });
-    const refreshed = await (db as any).receipt.findFirst({
+    const refreshed = await db.receipt.findFirst({
       where: { id: receipt.id, companyId: args.companyId },
       include: { suggestedCategory: { select: { code: true } } },
     });
@@ -184,8 +243,8 @@ export async function createReceiptFromUpload(args: {
 }
 
 export async function listReceipts(companyId: string, status?: string | null) {
-  const rows = await (db as any).receipt.findMany({
-    where: { companyId, ...(status && status !== 'all' ? { status } : {}) },
+  const rows = await db.receipt.findMany({
+    where: { companyId, ...(status && status !== 'all' ? { status: status as ReceiptStatus } : {}) },
     orderBy: { createdAt: 'desc' },
     take: 200,
     include: { suggestedCategory: { select: { code: true } } },
@@ -194,7 +253,7 @@ export async function listReceipts(companyId: string, status?: string | null) {
 }
 
 export async function getReceipt(companyId: string, id: string) {
-  const receipt = await (db as any).receipt.findFirst({
+  const receipt = await db.receipt.findFirst({
     where: { id, companyId },
     include: { suggestedCategory: { select: { code: true } } },
   });
@@ -204,7 +263,7 @@ export async function getReceipt(companyId: string, id: string) {
 }
 
 export async function getReceiptImage(companyId: string, id: string) {
-  const receipt = await (db as any).receipt.findFirst({
+  const receipt = await db.receipt.findFirst({
     where: { id, companyId },
     select: { mimeType: true, originalFileName: true, imageData: true, storageBackend: true, storageKey: true },
   });
@@ -215,9 +274,9 @@ export async function getReceiptImage(companyId: string, id: string) {
     return null;
   }
   return {
-    mimeType: receipt.mimeType as string,
-    fileName: receipt.originalFileName as string,
-    buffer: Buffer.from(receipt.imageData as Uint8Array),
+    mimeType: receipt.mimeType,
+    fileName: receipt.originalFileName,
+    buffer: Buffer.from(receipt.imageData),
   };
 }
 
@@ -226,10 +285,10 @@ export async function updateReceiptSuggestion(
   id: string,
   patch: { merchant?: string | null; date?: string | null; total?: number | null; taxAmount?: number | null; categoryId?: string | null },
 ) {
-  const existing = await (db as any).receipt.findFirst({ where: { id, companyId }, select: { id: true } });
+  const existing = await db.receipt.findFirst({ where: { id, companyId }, select: { id: true } });
   if (!existing) return null;
 
-  const data: any = {};
+  const data: Prisma.ReceiptUncheckedUpdateInput = {};
   if (patch.merchant !== undefined) data.ocrMerchant = patch.merchant;
   if (patch.date !== undefined) data.ocrDate = patch.date ? new Date(`${patch.date}T12:00:00Z`) : null;
   if (patch.total !== undefined) data.ocrTotal = patch.total;
@@ -246,7 +305,7 @@ export async function updateReceiptSuggestion(
     data.suggestedSource = patch.categoryId ? 'manual' : null;
   }
 
-  const updated = await (db as any).receipt.update({
+  const updated = await db.receipt.update({
     where: { id },
     data,
     include: { suggestedCategory: { select: { code: true } } },
@@ -261,7 +320,7 @@ export async function updateReceiptSuggestion(
  * categorize the row (no posting; that stays the user's banking action).
  */
 export async function attachReceipt(args: { companyId: string; receiptId: string; transactionId: string }) {
-  const receipt = await (db as any).receipt.findFirst({
+  const receipt = await db.receipt.findFirst({
     where: { id: args.receiptId, companyId: args.companyId },
     include: { suggestedCategory: { select: { code: true } } },
   });
@@ -276,7 +335,7 @@ export async function attachReceipt(args: { companyId: string; receiptId: string
   });
   if (!tx) throw new Error('Transaction not found for this company.');
 
-  const updated = await (db as any).receipt.update({
+  const updated = await db.receipt.update({
     where: { id: args.receiptId },
     data: { transactionId: args.transactionId, status: 'attached' },
     include: { suggestedCategory: { select: { code: true } } },
@@ -344,7 +403,7 @@ export async function createExpenseFromReceipt(args: {
   receiptId: string;
   paidFrom: string;
 }) {
-  const receipt = await (db as any).receipt.findFirst({
+  const receipt = await db.receipt.findFirst({
     where: { id: args.receiptId, companyId: args.companyId },
     include: { suggestedCategory: { select: { code: true } } },
   });
@@ -396,7 +455,10 @@ export async function createExpenseFromReceipt(args: {
   if (attached?.suggestedSplit) {
     await db.transaction.update({
       where: { id: tx.id },
-      data: { splits: [attached.suggestedSplit] as any, status: 'categorized' },
+      data: {
+        splits: [attached.suggestedSplit] as unknown as Prisma.InputJsonValue,
+        status: 'categorized',
+      },
     });
   }
 
@@ -423,12 +485,12 @@ const hashLinkToken = (token: string) => createHash('sha256').update(token).dige
 
 export async function createReceiptUploadLink(args: { companyId: string; userId: string }) {
   // One live link per person + company: minting a new one kills the old.
-  await (db as any).receiptUploadLink.deleteMany({
+  await db.receiptUploadLink.deleteMany({
     where: { companyId: args.companyId, userId: args.userId },
   });
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + RECEIPT_LINK_TTL_MS);
-  await (db as any).receiptUploadLink.create({
+  await db.receiptUploadLink.create({
     data: {
       companyId: args.companyId,
       userId: args.userId,
@@ -441,7 +503,7 @@ export async function createReceiptUploadLink(args: { companyId: string; userId:
 
 export async function resolveReceiptUploadLink(token: string) {
   if (!token || token.length < 20) return null;
-  const link = await (db as any).receiptUploadLink.findUnique({
+  const link = await db.receiptUploadLink.findUnique({
     where: { tokenHash: hashLinkToken(token) },
     include: { company: { select: { name: true } } },
   });
@@ -452,19 +514,19 @@ export async function resolveReceiptUploadLink(token: string) {
 }
 
 export async function recordReceiptUploadUse(linkId: string) {
-  await (db as any).receiptUploadLink.update({
+  await db.receiptUploadLink.update({
     where: { id: linkId },
     data: { uploadsUsed: { increment: 1 }, lastUsedAt: new Date() },
   });
 }
 
 export async function detachReceipt(companyId: string, receiptId: string) {
-  const receipt = await (db as any).receipt.findFirst({
+  const receipt = await db.receipt.findFirst({
     where: { id: receiptId, companyId },
     select: { id: true },
   });
   if (!receipt) return null;
-  const updated = await (db as any).receipt.update({
+  const updated = await db.receipt.update({
     where: { id: receiptId },
     data: { transactionId: null, status: 'inbox' },
     include: { suggestedCategory: { select: { code: true } } },

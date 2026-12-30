@@ -8,10 +8,10 @@
  */
 
 import { mergeEntityLines } from '@/lib/consolidation/merge';
-import { deriveEliminations, computeCyeByEntity, computeFctrByEntity } from '@/lib/consolidation/eliminations';
+import { deriveEliminations, computeCyeByEntity, computeFctrByEntity, type EliminationLink } from '@/lib/consolidation/eliminations';
 import { reconcileRoundedParts, round2 } from '@/lib/consolidation/rounding';
 import { composeBalanceSheet, composeTrialBalance, composeProfitLoss } from '@/lib/consolidation/statements';
-import type { EntityLine, ConsolidatedLine, EliminationLink } from '@/lib/consolidation/types';
+import type { EntityLine, ConsolidatedLine } from '@/lib/consolidation/types';
 
 type L = EntityLine;
 

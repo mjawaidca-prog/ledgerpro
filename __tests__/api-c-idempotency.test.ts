@@ -11,7 +11,7 @@ jest.mock('@/lib/db', () => ({
       findUnique: (...a: unknown[]) => mockFindUnique(...a),
       create: (...a: unknown[]) => mockCreate(...a),
     },
-    $transaction: (fn: unknown) => {
+    $transaction: (fn: (tx: unknown) => unknown) => {
       mockTransaction(fn);
       return fn({ $executeRaw: mockLock, apiIdempotencyRecord: { findUnique: mockFindUnique, create: mockCreate } });
     },
@@ -28,13 +28,17 @@ describe('idempotency header parsing', () => {
   test('writes without an Idempotency-Key header are rejected', () => {
     const result = idempotencyContextFrom(req(), { apiKeyId: 'k', companyId: 'co-1' });
     expect('error' in result).toBe(true);
-    expect(result.error!.status).toBe(400);
+    if ('error' in result) {
+      expect(result.error.status).toBe(400);
+    }
   });
 
   test('keys are trimmed and length-bounded', () => {
     const ok = idempotencyContextFrom(req('  my-key-123  '), { apiKeyId: 'k', companyId: 'co-1' });
     expect('context' in ok).toBe(true);
-    expect(ok.context.requestKey).toBe('my-key-123');
+    if ('context' in ok) {
+      expect(ok.context.requestKey).toBe('my-key-123');
+    }
 
     const tooLong = idempotencyContextFrom(req('x'.repeat(201)), { apiKeyId: 'k', companyId: 'co-1' });
     expect('error' in tooLong).toBe(true);
