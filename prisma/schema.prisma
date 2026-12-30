@@ -434,6 +434,7 @@ enum AccountKind {
   creditcard
   payoutclearing
   cash
+  loan
 }
 
 enum SyncStatus {

@@ -199,6 +199,51 @@ export async function loadMatchProposals(
     else rejectedSingles.add(pairingKeyFor(r.targetType, r.targetId));
   }
 
+  // Active term-loan scheduled payments eligible for Principal/Interest auto-split (outflows only).
+  const loanPayments = !isInflow
+    ? (
+        await db.loanPayment.findMany({
+          where: {
+            status: 'scheduled',
+            loan: { companyId, kind: 'term', status: 'active' },
+            dueDate: {
+              gte: new Date(tx.date.getTime() - 45 * 86400000),
+              lte: new Date(tx.date.getTime() + 45 * 86400000),
+            },
+          },
+          include: {
+            loan: {
+              select: {
+                id: true,
+                lenderName: true,
+                purpose: true,
+                loanAccountCode: true,
+                interestAccountCode: true,
+                paymentAccountCode: true,
+              },
+            },
+          },
+          orderBy: { dueDate: 'asc' },
+          take: 60,
+        })
+      ).map((p) => ({
+        loanId: p.loan.id,
+        loanPaymentId: p.id,
+        lenderName: p.loan.lenderName,
+        purpose: p.loan.purpose,
+        loanAccountCode: p.loan.loanAccountCode,
+        interestAccountCode: p.loan.interestAccountCode,
+        paymentAccountCode: p.loan.paymentAccountCode,
+        periodNumber: p.periodNumber,
+        dueDate: p.dueDate.toISOString().slice(0, 10),
+        openingBalance: Number(p.openingBalance),
+        paymentAmount: Number(p.paymentAmount),
+        interestPortion: Number(p.interestPortion),
+        principalPortion: Number(p.principalPortion),
+        closingBalance: Number(p.closingBalance),
+      }))
+    : [];
+
   const payeeKey = payeeKeyFor(tx.description, tx.payeeGuess);
   const proposals = proposeMatches({
     row: {
@@ -211,6 +256,8 @@ export async function loadMatchProposals(
     },
     docs,
     entries,
+    loanPayments,
+    bankAccountGlCode: bankCode,
     contacts,
     payeeKey,
     payeeDisplay: payeeKey ? payeeDisplayName(payeeKey, tx.payeeGuess) : (tx.payeeGuess ?? 'This payee'),
@@ -226,7 +273,7 @@ export async function loadMatchProposals(
 export async function recordRejection(opts: {
   companyId: string;
   transactionId: string;
-  kind: 'single' | 'split' | 'netted_fee' | 'doc_remainder';
+  kind: 'single' | 'loan_payment' | 'split' | 'netted_fee' | 'doc_remainder';
   targets: { type: string; id: string; ref?: string | null }[];
   reason?: string | null;
   userId?: string | null;

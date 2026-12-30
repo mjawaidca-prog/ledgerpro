@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
+import { plaidSubtypeMismatchError } from '@/lib/bank-feed/mapping-ui';
 import type { Prisma } from '@prisma/client';
 export const dynamic = 'force-dynamic';
 
@@ -77,13 +78,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
         errors[key] = `This is a ${existing.currency} account. Choose a ${existing.currency} ledger account.`;
         continue;
       }
-      const isCreditSubtype = /credit/i.test(existing.subtype);
-      if (isCreditSubtype && gl.kind !== 'creditcard') {
-        errors[key] = 'A credit card must map to a liability account.';
-        continue;
-      }
-      if (!isCreditSubtype && gl.kind === 'creditcard') {
-        errors[key] = 'A bank account must map to an asset account, not a credit card.';
+      const subtypeError = plaidSubtypeMismatchError(existing.subtype, gl.kind);
+      if (subtypeError) {
+        errors[key] = subtypeError;
         continue;
       }
       const alreadyFed = await tx.bankFeedAccount.findFirst({

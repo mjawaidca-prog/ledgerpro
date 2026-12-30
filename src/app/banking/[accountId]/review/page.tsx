@@ -45,8 +45,8 @@ interface MatchSuggestion {
 
 // Reconciliation assistant (Phase 3 item 1) — ranked match proposals.
 interface MatchProposal {
-  kind: 'single' | 'split' | 'netted_fee' | 'doc_remainder';
-  targets: { type: 'invoice' | 'bill' | 'journal'; id: string; ref: string; contactName: string | null; amount: number }[];
+  kind: 'single' | 'loan_payment' | 'split' | 'netted_fee' | 'doc_remainder';
+  targets: { type: 'invoice' | 'bill' | 'journal' | 'loan_payment'; id: string; ref: string; contactName: string | null; amount: number }[];
   remainder: number;
   feeBreakdown?: {
     grossAmount: number;
@@ -55,6 +55,23 @@ interface MatchProposal {
     effectiveRatePct: number;
     matchedSchedule: string | null;
     processorProvider: string | null;
+  };
+  loanBreakdown?: {
+    loanId: string;
+    loanPaymentId: string;
+    lenderName: string;
+    purpose: string | null;
+    periodNumber: number;
+    dueDate: string;
+    scheduledAmount: number;
+    actualAmount: number;
+    principalAmount: number;
+    interestAmount: number;
+    openingBalance: number;
+    closingBalance: number;
+    loanAccountCode: string;
+    interestAccountCode: string | null;
+    willReamortizeTail: boolean;
   };
   confidence: number;
   tier: 'high' | 'likely';
@@ -253,6 +270,7 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
     docs: { type: string; id: string; amount: number }[],
     holdRemainder = false,
     fee?: { amount: number; label?: string },
+    loanPayment?: { loanPaymentId: string },
   ) => {
     if (!selected) return;
     setBusy(true);
@@ -261,7 +279,12 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
       const res = await fetchWithTenantHeaders(`/api/bank-transactions/${selected.id}/match`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ docs, holdRemainder, ...(fee ? { fee } : {}) }),
+        body: JSON.stringify({
+          docs,
+          holdRemainder,
+          ...(fee ? { fee } : {}),
+          ...(loanPayment ? { loanPayment } : {}),
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? 'Failed');
@@ -275,11 +298,15 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
     }
   };
 
-  // Assistant proposal confirm: document targets go through the same
-  // match endpoint as the classic card; a journal target links the row
-  // to the existing entry (nothing new is posted).
+  // Assistant proposal confirm: document & loan_payment targets go through
+  // the same match endpoint as the classic card; a journal target links the
+  // row to the existing entry (nothing new is posted).
   const confirmProposal = async (p: MatchProposal) => {
     if (!selected) return;
+    if (p.kind === 'loan_payment' && p.loanBreakdown) {
+      await postMatch([], false, undefined, { loanPaymentId: p.loanBreakdown.loanPaymentId });
+      return;
+    }
     if (p.targets.every((t) => t.type !== 'journal')) {
       const fee =
         p.kind === 'netted_fee' && p.feeBreakdown
@@ -504,16 +531,20 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
                         {p.tier === 'high' ? 'High confidence' : 'Likely match'} · {Math.round(p.confidence * 100)}%
                         {p.kind === 'split'
                           ? ' · Split'
-                          : p.kind === 'netted_fee' && p.feeBreakdown
-                            ? ` · Netted fee (${p.feeBreakdown.effectiveRatePct.toFixed(2)}%)`
-                            : p.kind === 'doc_remainder'
-                              ? ' · Partial + remainder'
-                              : p.targets[0].type === 'journal'
-                                ? ' · Existing entry'
-                                : ''}
+                          : p.kind === 'loan_payment' && p.loanBreakdown
+                            ? ` · Loan P/I split${p.loanBreakdown.willReamortizeTail ? ' · Re-amortizes tail' : ''}`
+                            : p.kind === 'netted_fee' && p.feeBreakdown
+                              ? ` · Netted fee (${p.feeBreakdown.effectiveRatePct.toFixed(2)}%)`
+                              : p.kind === 'doc_remainder'
+                                ? ' · Partial + remainder'
+                                : p.targets[0].type === 'journal'
+                                  ? ' · Existing entry'
+                                  : ''}
                       </div>
                       <div className="text-[14px] font-semibold text-[var(--text-strong)] mt-1">
-                        {p.targets.map((t) => (t.type === 'journal' ? `Journal entry · ${N(t.amount)}` : `${t.ref}${t.contactName ? ` · ${t.contactName}` : ''} · ${N(t.amount)}`)).join('  +  ')}
+                        {p.kind === 'loan_payment' && p.loanBreakdown
+                          ? `${p.loanBreakdown.lenderName} · Payment #${p.loanBreakdown.periodNumber} · Principal ${N(p.loanBreakdown.principalAmount)} + Interest ${N(p.loanBreakdown.interestAmount)}`
+                          : p.targets.map((t) => (t.type === 'journal' ? `Journal entry · ${N(t.amount)}` : `${t.ref}${t.contactName ? ` · ${t.contactName}` : ''} · ${N(t.amount)}`)).join('  +  ')}
                         {p.kind === 'doc_remainder' ? `  +  ${N(p.remainder)} on account` : ''}
                         {p.kind === 'netted_fee' && p.feeBreakdown ? `  −  ${N(p.feeBreakdown.feeAmount)} fee` : ''}
                       </div>
@@ -528,7 +559,7 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
                           disabled={busy}
                           className="flex-1 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:bg-[var(--text-faint)] text-white text-[13px] font-semibold px-4 py-2 transition-colors"
                         >
-                          {busy ? 'Matching…' : 'Confirm match'}
+                          {busy ? 'Matching…' : p.kind === 'loan_payment' ? 'Post P/I split & match' : 'Confirm match'}
                         </button>
                         <button
                           onClick={() => rejectProposal(p)}

@@ -10,7 +10,7 @@
  * journal entries, …). Pure functions, no DB.
  */
 
-export type MatchTargetKind = 'invoice' | 'bill' | 'journal';
+export type MatchTargetKind = 'invoice' | 'bill' | 'journal' | 'loan_payment';
 
 /** One flattened confirmed match from history, most recent first. */
 export interface MatchHistoryFact {

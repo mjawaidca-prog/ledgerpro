@@ -72,6 +72,7 @@ const accountKindIcons: Record<string, React.ElementType> = {
   creditcard: CreditCard,
   payoutclearing: Scale,
   cash: Banknote,
+  loan: Landmark,
 };
 
 const accountKindColors: Record<string, string> = {
@@ -80,6 +81,7 @@ const accountKindColors: Record<string, string> = {
   creditcard: '#e0484e',
   payoutclearing: '#d6961f',
   cash: '#16a063',
+  loan: '#d97706',
 };
 
 const COLORS = ['#1f6feb', '#7c3aed', '#16a063', '#d6961f', '#e0484e', '#0891b2', '#db2777', '#ea580c'];
