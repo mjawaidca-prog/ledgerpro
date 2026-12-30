@@ -165,9 +165,22 @@ jest.mock('@/lib/db', () => ({
         },
         bankFeedTransaction: {
           findMany: async (args: any) => {
-            const ids = new Set(args?.where?.providerTransactionId?.in ?? []);
+            if (args?.where?.transactionId?.in) {
+              const txnIds = new Set(args.where.transactionId.in as string[]);
+              return storedLinks
+                .filter((l) => l.transactionId && txnIds.has(l.transactionId))
+                .map((l) => ({ transactionId: l.transactionId }));
+            }
+            const orClauses: any[] = args?.where?.OR ?? [];
+            const ids = new Set<string>([
+              ...(args?.where?.providerTransactionId?.in ?? []),
+              ...orClauses.flatMap((c) => c.providerTransactionId?.in ?? []),
+            ]);
+            const pendingIds = new Set<string>(
+              orClauses.flatMap((c) => c.pendingTransactionId?.in ?? []),
+            );
             return storedLinks
-              .filter((l) => ids.has(l.providerTransactionId))
+              .filter((l) => ids.has(l.providerTransactionId) || (l.pendingTransactionId && pendingIds.has(l.pendingTransactionId)))
               .map((l) => ({
                 ...l,
                 transaction: storedTxs.find((t) => t.id === l.transactionId)
@@ -712,5 +725,288 @@ describe('Bank-feed initial sync resilience, resume, and safe error codes', () =
     expect(run.added).toBe(1);
     expect(storedCursor).toBe('cursor-done');
     expect(storedTxs).toHaveLength(2);
+  });
+
+  test('P2002 regression: exact-hash row already linked under a provider id not in page dedupes, no upsert violation', async () => {
+    // Statement row carries FITID hash for provider X but was overlap-linked
+    // to provider Y earlier. Y is not in this page, so the link was not
+    // prefetched; exact dedupe upsert used to create link X -> same
+    // transactionId and throw P2002 (transactionId unique).
+    storedTxs.push({
+      id: 'stmt-fitid', companyId: 'co-agha', financialAccountId: 'gl-9734',
+      date: new Date('2026-11-12'), description: 'MOTEL SUPPLIES', amount: -120,
+      dedupeHash: makeDedupeKey({ date: '2026-11-12', amount: -120, description: 'MOTEL SUPPLIES', fitid: 'ptx-x' }),
+      status: 'toreview', source: 'csv',
+    });
+    storedLinks.push({
+      connectionId: 'conn-agha', providerAccountId: 'rbc-9734',
+      providerTransactionId: 'ptx-y-not-in-page', pendingTransactionId: null,
+      transactionId: 'stmt-fitid', overlapCandidate: true,
+    });
+    mockSyncPage.mockResolvedValueOnce({
+      added: [{
+        providerTransactionId: 'ptx-x', providerAccountId: 'rbc-9734',
+        pendingTransactionId: null, date: '2026-11-12',
+        description: 'MOTEL SUPPLIES', amount: -120, currency: 'CAD',
+      }, makeItem(9, 'rbc-1243')],
+      modified: [], removed: [], nextCursor: 'cursor-exact', hasMore: false,
+    });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.deduped).toBe(1);
+    expect(run.added).toBe(1);
+    expect(storedCursor).toBe('cursor-exact');
+    expect(storedLinks.filter((l) => l.transactionId === 'stmt-fitid')).toHaveLength(1);
+  });
+
+  test('P2002 regression: provider id already linked under another account dedupes; constraint target is safe', async () => {
+    storedTxs.push({
+      id: 'tx-other-acct', companyId: 'co-agha', financialAccountId: 'gl-1243',
+      date: new Date('2026-11-15'), description: 'TRANSFER', amount: 500,
+      dedupeHash: 'other-hash', status: 'toreview', source: 'feed',
+    });
+    storedLinks.push({
+      connectionId: 'conn-agha', providerAccountId: 'rbc-1243',
+      providerTransactionId: 'ptx-shared', pendingTransactionId: null,
+      transactionId: 'tx-other-acct', overlapCandidate: false,
+    });
+    mockSyncPage.mockResolvedValueOnce({
+      added: [{
+        providerTransactionId: 'ptx-shared', providerAccountId: 'rbc-9734',
+        pendingTransactionId: null, date: '2026-11-15',
+        description: 'TRANSFER', amount: 500, currency: 'CAD',
+      }],
+      modified: [], removed: [], nextCursor: 'cursor-shared', hasMore: false,
+    });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.deduped).toBe(1);
+    expect(run.added).toBe(0);
+    expect(storedTxs).toHaveLength(1);
+
+    const classified = classifySyncError(Object.assign(new Error('Unique constraint failed on the fields: (`transactionId`)'), {
+      code: 'P2002', meta: { target: ['transactionId'] },
+    }));
+    expect(classified.constraintTarget).toBe('transactionId');
+    expect(classified.userMessage).toContain('DB_CONSTRAINT_ERROR:P2002:transactionId');
+  });
+
+  const invalidCursorError = () =>
+    Object.assign(new Error('mutation during pagination'), {
+      response: { status: 400, data: { error_code: 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' } },
+    });
+
+  test('INVALID_CURSOR on page 2 restarts pagination from run-start cursor, dedupes page 1, imports page 2', async () => {
+    mockSyncPage.mockReset();
+    mockSyncPage
+      .mockResolvedValueOnce({
+        added: [makeItem(1, 'rbc-9734'), makeItem(2, 'rbc-1243')],
+        modified: [], removed: [], nextCursor: 'cursor-p1', hasMore: true,
+      })
+      .mockRejectedValueOnce(invalidCursorError())
+      // Restart from run-start cursor (null): page 1 replays, must dedupe.
+      .mockResolvedValueOnce({
+        added: [makeItem(1, 'rbc-9734'), makeItem(2, 'rbc-1243')],
+        modified: [], removed: [], nextCursor: 'cursor-p1b', hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        added: [makeItem(3, 'rbc-4526')],
+        modified: [], removed: [], nextCursor: 'cursor-final', hasMore: false,
+      });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.added).toBe(3);
+    expect(run.deduped).toBe(2);
+    expect(run.partial).toBe(false);
+    expect(storedCursor).toBe('cursor-final');
+    expect(storedTxs).toHaveLength(3);
+    expect(storedSyncRuns[0]).toMatchObject({ status: 'success', addedCount: 3, dedupedCount: 2, error: null });
+    expect(mockSyncPage).toHaveBeenNthCalledWith(3, expect.objectContaining({ cursor: null }));
+    expect(mockSyncPage).toHaveBeenNthCalledWith(4, expect.objectContaining({ cursor: 'cursor-p1b' }));
+  });
+
+  test('INVALID_CURSOR on first fetch (stored mid-pagination cursor) restarts from null and dedupes committed rows', async () => {
+    mockSyncPage.mockReset();
+    // Agha live state: page 1 committed in an earlier run, stored cursor is
+    // mid-pagination and now deterministically invalid.
+    storedCursor = 'cursor-mid-pagination-invalid';
+    storedTxs.push({
+      id: 'tx-committed', companyId: 'co-agha', financialAccountId: 'gl-9734',
+      date: new Date('2026-12-01'), description: 'VENDOR 1', amount: -11,
+      dedupeHash: makeDedupeKey({ date: '2026-11-02', amount: -11, description: 'VENDOR 1', fitid: 'ptx-1' }),
+      status: 'toreview', source: 'feed',
+    });
+    storedLinks.push({
+      connectionId: 'conn-agha', providerAccountId: 'rbc-9734',
+      providerTransactionId: 'ptx-1', pendingTransactionId: null,
+      transactionId: 'tx-committed', overlapCandidate: false,
+    });
+    mockSyncPage
+      .mockRejectedValueOnce(invalidCursorError())
+      .mockResolvedValueOnce({
+        added: [makeItem(1, 'rbc-9734'), makeItem(2, 'rbc-1243')],
+        modified: [], removed: [], nextCursor: 'cursor-replay-p1', hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        added: [makeItem(3, 'rbc-4526')],
+        modified: [], removed: [], nextCursor: 'cursor-final', hasMore: false,
+      });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.added).toBe(2);
+    expect(run.deduped).toBe(1);
+    expect(storedCursor).toBe('cursor-final');
+    expect(storedTxs).toHaveLength(3);
+    expect(mockSyncPage).toHaveBeenNthCalledWith(1, expect.objectContaining({ cursor: 'cursor-mid-pagination-invalid' }));
+    expect(mockSyncPage).toHaveBeenNthCalledWith(2, expect.objectContaining({ cursor: null }));
+  });
+
+  test('repeated INVALID_CURSOR restarts are bounded and failure keeps committed pages/cursor', async () => {
+    mockSyncPage.mockReset();
+    mockSyncPage.mockRejectedValue(invalidCursorError());
+    await expect(syncConnection('conn-agha', 'manual')).rejects.toThrow();
+    // Initial fetch (null) + at most 2 restarts, never an infinite loop.
+    // Cursor is already null, so no restart target exists: exactly 1 call.
+    expect(mockSyncPage.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(storedSyncRuns[0]).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('PLAID_INVALID_CURSOR'),
+    });
+  });
+
+  test('repeated INVALID_CURSOR mid-pagination stops after bounded restarts', async () => {
+    mockSyncPage.mockReset();
+    storedCursor = 'cursor-start';
+    mockSyncPage
+      .mockResolvedValueOnce({
+        added: [makeItem(1, 'rbc-9734')],
+        modified: [], removed: [], nextCursor: 'cursor-p1', hasMore: true,
+      })
+      .mockRejectedValue(invalidCursorError());
+    await expect(syncConnection('conn-agha', 'manual')).rejects.toThrow();
+    // page1 + invalid + restart(run-start) invalid + restart(null) invalid = 4
+    expect(mockSyncPage).toHaveBeenCalledTimes(4);
+    expect(mockSyncPage).toHaveBeenNthCalledWith(3, expect.objectContaining({ cursor: 'cursor-start' }));
+    expect(mockSyncPage).toHaveBeenNthCalledWith(4, expect.objectContaining({ cursor: null }));
+    // Committed page 1 kept; stored cursor is page-1 cursor (not cleared).
+    expect(storedTxs).toHaveLength(1);
+    expect(storedCursor).toBe('cursor-p1');
+    expect(storedSyncRuns[0]).toMatchObject({ status: 'failed', addedCount: 1 });
+  });
+
+  test('restart livelock: >1,000 committed rows replay as pure-dedupe pages and still reach new history in one run', async () => {
+    mockSyncPage.mockReset();
+    storedCursor = 'cursor-mid-pagination-invalid';
+    // 1,100 already-committed rows = 11 replay pages of 100. If dedupe
+    // pages counted toward the 10-page budget, the run would stop before
+    // ever reaching the new page (livelock on every retry).
+    for (let i = 1; i <= 1100; i += 1) {
+      storedTxs.push({
+        id: `tx-seed-${i}`, companyId: 'co-agha', financialAccountId: 'gl-9734',
+        date: new Date('2026-11-02'), description: `VENDOR ${i}`, amount: -(10 + i),
+        dedupeHash: `seed-hash-${i}`, status: 'toreview', source: 'feed',
+      });
+      storedLinks.push({
+        connectionId: 'conn-agha', providerAccountId: 'rbc-9734',
+        providerTransactionId: `ptx-${i}`, pendingTransactionId: null,
+        transactionId: `tx-seed-${i}`, overlapCandidate: false,
+      });
+    }
+    mockSyncPage.mockRejectedValueOnce(invalidCursorError());
+    for (let p = 0; p < 11; p += 1) {
+      const added = Array.from({ length: 100 }, (_, k) => makeItem(p * 100 + k + 1, 'rbc-9734'));
+      mockSyncPage.mockResolvedValueOnce({
+        added, modified: [], removed: [], nextCursor: `cursor-replay-${p + 1}`, hasMore: true,
+      });
+    }
+    mockSyncPage.mockResolvedValueOnce({
+      added: [makeItem(5001, 'rbc-1243')], modified: [], removed: [],
+      nextCursor: 'cursor-final', hasMore: false,
+    });
+
+    const run = await syncConnection('conn-agha', 'manual');
+    expect(run.deduped).toBe(1100);
+    expect(run.added).toBe(1);
+    expect(run.partial).toBe(false);
+    expect(storedCursor).toBe('cursor-final');
+    expect(storedTxs).toHaveLength(1101);
+    expect(mockSyncPage).toHaveBeenCalledTimes(13); // 1 invalid + 11 dedupe + 1 new, under 40-call cap
+  });
+
+  test('cross-run settled pending replay dedupes via persisted pendingTransactionId', async () => {
+    mockSyncPage.mockReset();
+    storedTxs.push({
+      id: 'tx-pending2', companyId: 'co-agha', financialAccountId: 'gl-9734',
+      date: new Date('2026-12-27'), description: 'PENDING PURCHASE', amount: -42,
+      dedupeHash: makeDedupeKey({ date: '2026-12-27', amount: -42, description: 'PENDING PURCHASE', fitid: 'ptx-pending-2' }),
+      status: 'toreview', source: 'feed',
+    });
+    storedLinks.push({
+      connectionId: 'conn-agha', providerAccountId: 'rbc-9734',
+      providerTransactionId: 'ptx-pending-2', pendingTransactionId: null,
+      transactionId: 'tx-pending2', overlapCandidate: false,
+    });
+    // Run 1: settlement. Link must persist pendingTransactionId.
+    mockSyncPage.mockResolvedValueOnce({
+      added: [{
+        providerTransactionId: 'ptx-settled-2', providerAccountId: 'rbc-9734',
+        pendingTransactionId: 'ptx-pending-2', date: '2026-12-28',
+        description: 'PENDING PURCHASE', amount: -42, currency: 'CAD',
+      }],
+      modified: [], removed: [], nextCursor: 'cursor-settled2', hasMore: false,
+    });
+    const run1 = await syncConnection('conn-agha', 'manual');
+    expect(run1.settled).toBe(1);
+    expect(storedLinks[0]).toMatchObject({
+      providerTransactionId: 'ptx-settled-2',
+      pendingTransactionId: 'ptx-pending-2',
+    });
+
+    // Run 2 (e.g. null-cursor restart): the PENDING row replays alone.
+    // Its provider id no longer matches the link's providerTransactionId,
+    // so only the persisted pendingTransactionId can dedupe it.
+    mockSyncPage.mockResolvedValueOnce({
+      added: [{
+        providerTransactionId: 'ptx-pending-2', providerAccountId: 'rbc-9734',
+        pendingTransactionId: null, date: '2026-12-27',
+        description: 'PENDING PURCHASE', amount: -42, currency: 'CAD',
+      }],
+      modified: [], removed: [], nextCursor: 'cursor-replay-pending', hasMore: false,
+    });
+    const run2 = await syncConnection('conn-agha', 'manual');
+    expect(run2.deduped).toBe(1);
+    expect(run2.added).toBe(0);
+    expect(storedTxs).toHaveLength(1);
+    expect(storedLinks).toHaveLength(1);
+  });
+
+  test('TRANSACTIONS_SYNC_ITEM_LIMIT_EXCEEDED never resets cursor or restarts pagination', async () => {
+    mockSyncPage.mockReset();
+    storedCursor = 'cursor-durable';
+    mockSyncPage.mockRejectedValue(
+      Object.assign(new Error('item limit exceeded'), {
+        response: { status: 400, data: { error_code: 'TRANSACTIONS_SYNC_ITEM_LIMIT_EXCEEDED' } },
+      }),
+    );
+    await expect(syncConnection('conn-agha', 'manual')).rejects.toThrow();
+    expect(mockSyncPage).toHaveBeenCalledTimes(1); // no restart, no null replay
+    expect(mockSyncPage).toHaveBeenNthCalledWith(1, expect.objectContaining({ cursor: 'cursor-durable' }));
+    expect(storedCursor).toBe('cursor-durable');
+    expect(storedSyncRuns[0]).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('PLAID_API_ERROR'),
+    });
+    expect(classifySyncError({
+      response: { status: 400, data: { error_code: 'TRANSACTIONS_SYNC_ITEM_LIMIT_EXCEEDED' } },
+    }).code).toBe('PLAID_API_ERROR');
+  });
+
+  test('P2002 constraint target allowlist drops non-identifier parts', () => {
+    const classified = classifySyncError(Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
+      meta: { target: ['transactionId', 'x; DROP TABLE', 'a'.repeat(65), 'providerAccountId'] },
+    }));
+    expect(classified.constraintTarget).toBe('transactionId+providerAccountId');
+    expect(classified.userMessage).not.toContain('DROP');
   });
 });

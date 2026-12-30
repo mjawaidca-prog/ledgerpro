@@ -28,9 +28,11 @@ import { bankFeedPilotAllowed } from '@/lib/bank-feed/pilot';
 import { classifySyncError, SyncBudgetError } from '@/lib/bank-feed/errors';
 
 export const SYNC_PAGE_SIZE = 100; // smaller pages commit quickly and avoid Plaid/DB timeouts
-export const SYNC_MAX_PAGES_PER_RUN = 10; // up to 1,000 rows per invocation; resumes cleanly if hasMore
+export const SYNC_MAX_PAGES_PER_RUN = 10; // up to 1,000 written rows per invocation; pure-dedupe replay pages do not count (see below)
+export const SYNC_MAX_PLAID_CALLS_PER_RUN = 40; // hard cap on Plaid page fetches per run, dedupe replays included
 export const SYNC_CUTOFF_SECONDS = 35; // leaves headroom inside the 60s route maxDuration
 export const CRON_SYNC_CUTOFF_SECONDS = 20; // per-connection budget inside multi-connection cron
+export const SYNC_MAX_CURSOR_RESTARTS = 2; // bounded INVALID_CURSOR pagination restarts per run
 const DAY_MS = 86_400_000;
 
 function directionFor(amount: number): 'in' | 'out' {
@@ -77,6 +79,7 @@ export interface SyncOutcome {
   removedMarked: number;
   blockedUpdates: number;
   pages: number;
+  cursorRestarts?: number;
 }
 
 const ZERO_OUTCOME: SyncOutcome = {
@@ -140,6 +143,13 @@ export async function syncConnection(
   const notifications: Array<{ companyId: string; title: string; body: string }> = [];
   const counts = { ...ZERO_OUTCOME };
   let pages = 0;
+  // Pages that actually wrote changes. Pure-dedupe replay pages (cursor
+  // restart re-fetching already-committed history) must not burn the page
+  // budget, or a >1,000-row connection restarting from null livelocks:
+  // every run spends all 10 pages deduping and never reaches new rows.
+  // The hard Plaid-call cap + time cutoff bound total work instead.
+  let writePages = 0;
+  let plaidCalls = 0;
   let stage: 'lease' | 'setup' | 'plaid_fetch' | 'db_commit' | 'finalize' = 'lease';
 
   try {
@@ -191,7 +201,23 @@ export async function syncConnection(
     const coaByCode = new Map(coaRows.map((c) => [c.code, c.id]));
     const accessToken = decryptToken(connection.accessTokenEncrypted);
 
-    let cursor: string | null = connection.transactionsCursor;
+    // Plaid pagination cursors are only valid for the pagination sequence
+    // that issued them: if bank data mutates mid-pagination, Plaid returns
+    // TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION / INVALID_CURSOR and the
+    // stored mid-pagination cursor fails deterministically on every retry.
+    // Recovery is to restart pagination — first from this run's start
+    // cursor (the cursor that began the current sequence, per Plaid
+    // guidance), and if that stored cursor is itself the invalid
+    // mid-pagination one (partial run committed page 1, later run wedges),
+    // from null (full replay). Provider-link dedupe makes replaying
+    // committed pages safe. The stored cursor is deliberately NOT cleared
+    // in a failure-path DB write: it is only overwritten atomically with
+    // the first successfully committed restart page, so a crash mid-restart
+    // simply re-enters this same recovery on the next run.
+    const runStartCursor: string | null = connection.transactionsCursor;
+    let cursor: string | null = runStartCursor;
+    let cursorRestarts = 0;
+    const triedRestartCursors = new Set<string | null>();
     let partial = false;
     let hasMore = false;
     let providerPending = false;
@@ -206,8 +232,40 @@ export async function syncConnection(
         throw new SyncBudgetError();
       }
 
+      if (plaidCalls >= SYNC_MAX_PLAID_CALLS_PER_RUN) {
+        if (pages > 0) {
+          partial = true;
+          hasMore = true;
+          break;
+        }
+        throw new SyncBudgetError();
+      }
+
       stage = 'plaid_fetch';
-      const page = await syncTransactionsPage({ accessToken, cursor, count: pageSize }); // HTTP outside any tx
+      let page;
+      try {
+        plaidCalls += 1;
+        page = await syncTransactionsPage({ accessToken, cursor, count: pageSize }); // HTTP outside any tx
+      } catch (fetchError) {
+        if (classifySyncError(fetchError).code !== 'PLAID_INVALID_CURSOR') throw fetchError;
+        // Restart targets in order: run-start cursor (only useful once this
+        // run has paginated past it), then null (full replay). Never retry
+        // the cursor that just failed, never restart unboundedly.
+        const restartTargets: Array<string | null> = [];
+        if (pages > 0 && runStartCursor !== cursor) restartTargets.push(runStartCursor);
+        if (cursor !== null) restartTargets.push(null);
+        const target = restartTargets.find((t) => !triedRestartCursors.has(t));
+        if (target === undefined || cursorRestarts >= SYNC_MAX_CURSOR_RESTARTS) throw fetchError;
+        triedRestartCursors.add(target);
+        cursorRestarts += 1;
+        console.error('[bf-sync] invalid cursor; restarting pagination', {
+          connectionId, syncRunId, trigger, restart: cursorRestarts,
+          fromRunStart: target !== null && target === runStartCursor,
+          pagesCommitted: pages,
+        });
+        cursor = target;
+        continue;
+      }
 
       // Plaid returns an empty next_cursor with has_more=true and zero rows
       // while initial historical data is still being assembled by the bank.
@@ -250,8 +308,18 @@ export async function syncConnection(
         // with no connection scope, so prefetch across connections too —
         // a link created by an earlier connection for the same provider
         // account must dedupe here, not throw P2002 on create.
+        // Also match links whose PENDING id is in this page: after a
+        // settlement the link's providerTransactionId is the settled id,
+        // so a later replay of the pending row (e.g. null-cursor restart)
+        // only finds the link via pendingTransactionId — that is what
+        // populates supersededPendingIds across runs.
         const prefetchedLinks = pageProviderIds.length ? await tx.bankFeedTransaction.findMany({
-          where: { providerTransactionId: { in: pageProviderIds } },
+          where: {
+            OR: [
+              { providerTransactionId: { in: pageProviderIds } },
+              { pendingTransactionId: { in: pageProviderIds } },
+            ],
+          },
           include: { transaction: { select: { id: true, status: true, reconciledInId: true, voidedAt: true, categoryId: true, appliedRuleId: true, date: true } } },
         }) : [];
         const linkByKey = new Map(prefetchedLinks.map((l: any) => [`${l.providerAccountId}|${l.providerTransactionId}`, l]));
@@ -265,6 +333,12 @@ export async function syncConnection(
         // a duplicate review row.
         const supersededPendingIds = new Set<string>(
           prefetchedLinks.map((l: any) => l.pendingTransactionId).filter(Boolean),
+        );
+        // Provider transaction ids are globally unique at Plaid: a link
+        // under a DIFFERENT provider account for the same id is still the
+        // same transaction and must dedupe, not create a second row.
+        const existingProviderIds = new Set<string>(
+          prefetchedLinks.map((l: any) => l.providerTransactionId).filter(Boolean),
         );
 
         for (const item of page.removed) {
@@ -388,6 +462,26 @@ export async function syncConnection(
         }
         const claimedOverlapIds = new Set<string>();
 
+        // Exact/overlap candidates may already carry a feed link under a
+        // provider id that is NOT in this page (e.g. statement row linked
+        // by overlap to provider Y, now arriving as provider X). Those
+        // links were not prefetched above, so claimedTransactionIds would
+        // miss them and the upsert below would violate the transactionId
+        // unique (P2002) and wedge the cursor. Prefetch candidate links.
+        const candidateTxnIds = Array.from(new Set<string>([
+          ...existingByAccountHash.values(),
+          ...Array.from(overlapByAccount.values()).flatMap((rows) => rows.map((r) => r.id)),
+        ]));
+        if (candidateTxnIds.length > 0) {
+          const candidateLinks = await tx.bankFeedTransaction.findMany({
+            where: { transactionId: { in: candidateTxnIds } },
+            select: { transactionId: true },
+          });
+          for (const l of candidateLinks) {
+            if (l.transactionId) claimedTransactionIds.add(l.transactionId);
+          }
+        }
+
         for (const entry of preparedAdded) {
           const { item, feedAccount, amount, dedupeHash } = entry;
           const providerIdKey = {
@@ -410,6 +504,12 @@ export async function syncConnection(
               (ownLink.transactionId ?? ownLink.transaction?.id) === pendingLinkForOwn.transaction.id,
           );
           if (ownLink && !ownIsPendingRow) {
+            pageCounts.deduped += 1;
+            continue;
+          }
+          if (!ownLink && existingProviderIds.has(item.providerTransactionId)) {
+            // Same provider transaction already linked under another
+            // provider account — dedupe instead of a duplicate row.
             pageCounts.deduped += 1;
             continue;
           }
@@ -453,7 +553,14 @@ export async function syncConnection(
                       providerTransactionId: item.pendingTransactionId,
                     },
                   },
-                  data: { providerTransactionId: item.providerTransactionId, settledAt: new Date() },
+                  // Persist pendingTransactionId too: without it, a later
+                  // replay of the pending row in another run cannot find
+                  // this link and creates a duplicate review row.
+                  data: {
+                    providerTransactionId: item.providerTransactionId,
+                    pendingTransactionId: item.pendingTransactionId,
+                    settledAt: new Date(),
+                  },
                 });
                 linkByKey.delete(`${item.providerAccountId}|${item.pendingTransactionId}`);
                 linkByKey.set(`${item.providerAccountId}|${item.providerTransactionId}`, {
@@ -462,6 +569,7 @@ export async function syncConnection(
                   pendingTransactionId: item.pendingTransactionId,
                 });
                 supersededPendingIds.add(item.pendingTransactionId);
+                existingProviderIds.add(item.providerTransactionId);
                 existingByAccountHash.set(`${feedAccount.financialAccountId}|${dedupeHash}`, row.id);
                 pageCounts.settled += 1;
                 continue;
@@ -488,6 +596,7 @@ export async function syncConnection(
                 connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: existingId,
               });
               if (item.pendingTransactionId) supersededPendingIds.add(item.pendingTransactionId);
+              existingProviderIds.add(item.providerTransactionId);
             }
             continue;
           }
@@ -516,6 +625,7 @@ export async function syncConnection(
                 connectionId, ...providerIdKey, pendingTransactionId: item.pendingTransactionId, transactionId: overlap.matchId,
               });
               if (item.pendingTransactionId) supersededPendingIds.add(item.pendingTransactionId);
+              existingProviderIds.add(item.providerTransactionId);
             }
             continue;
           }
@@ -574,6 +684,7 @@ export async function syncConnection(
             },
           });
           if (item.pendingTransactionId) supersededPendingIds.add(item.pendingTransactionId);
+          existingProviderIds.add(item.providerTransactionId);
           pageCounts.added += 1;
           if (overlap.verdict === 'ambiguous') pageCounts.held += 1;
         }
@@ -592,6 +703,9 @@ export async function syncConnection(
       // Page committed — fold its counts, cursor, and notifications into run state.
       cursor = nextCursor;
       pages += 1;
+      if (pageCounts.added + pageCounts.updated + pageCounts.settled + pageCounts.removedMarked > 0) {
+        writePages += 1;
+      }
       counts.added += pageCounts.added;
       counts.deduped += pageCounts.deduped;
       counts.settled += pageCounts.settled;
@@ -602,7 +716,7 @@ export async function syncConnection(
       notifications.push(...pageNotifications);
 
       if (!page.hasMore) break;
-      if (pages >= maxPages || Date.now() - started >= cutoffMs) {
+      if (writePages >= maxPages || plaidCalls >= SYNC_MAX_PLAID_CALLS_PER_RUN || Date.now() - started >= cutoffMs) {
         partial = true;
         hasMore = true;
         break;
@@ -630,6 +744,7 @@ export async function syncConnection(
       ...counts,
       syncRunId: syncRun.id,
       pages,
+      cursorRestarts,
       partial,
       hasMore,
       ...(partialMessage ? { message: partialMessage } : {}),
@@ -647,6 +762,7 @@ export async function syncConnection(
       code: classified.code,
       ...(classified.providerCode ? { providerCode: classified.providerCode } : {}),
       ...(classified.prismaCode ? { prismaCode: classified.prismaCode } : {}),
+      ...(classified.constraintTarget ? { constraintTarget: classified.constraintTarget } : {}),
       ...(classified.httpStatus ? { httpStatus: classified.httpStatus } : {}),
       pagesCommitted: pages,
       added: counts.added,
