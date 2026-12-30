@@ -247,20 +247,20 @@ export default function DashboardPage() {
           {/* ── KPI Row — responsive stat cards (5 or 6 when CC Debt is present) ── */}
           <div className={cn(
             'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-5',
-            d.kpis.totalCreditCardDebt !== 0 ? 'xl:grid-cols-6' : 'xl:grid-cols-5'
+            d.kpis.totalCreditCardDebt !== 0 ? '2xl:grid-cols-6' : '2xl:grid-cols-5'
           )}>
             {/* Revenue */}
             <button onClick={() => router.push('/reports/profit-loss')}
-              className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#1f6feb]/30 transition-all relative overflow-hidden">
+              className="group min-w-0 text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 2xl:p-4 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#1f6feb]/30 transition-all relative overflow-hidden">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#1f6feb] to-[#5b8bf8]" />
               <div className="flex items-center gap-2 mb-3">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#1f6feb]/15 to-[#1f6feb]/5 grid place-items-center">
+                <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-[#1f6feb]/15 to-[#1f6feb]/5 grid place-items-center">
                   <TrendingUp size={15} className="text-[#1f6feb]" />
                 </div>
-                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Revenue</span>
+                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)] truncate">Revenue</span>
               </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{money(d.kpis.totalRevenue)}</div>
-              <div className={cn('flex items-center gap-1 mt-2 text-xs font-semibold', d.kpis.revenueChange !== null && d.kpis.revenueChange >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
+              <div className="font-mono tabular-nums text-2xl 2xl:text-[clamp(1.05rem,1.15vw,1.375rem)] leading-tight font-bold text-[var(--text-strong)] tracking-tight break-words">{money(d.kpis.totalRevenue)}</div>
+              <div className={cn('flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-2 text-xs font-semibold', d.kpis.revenueChange !== null && d.kpis.revenueChange >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
                 {deltaText(d.kpis.revenueChange)}
                 <span className="text-[var(--text-faint)] font-normal">vs prior</span>
               </div>
@@ -268,16 +268,16 @@ export default function DashboardPage() {
 
             {/* Expenses */}
             <button onClick={() => router.push('/reports/expense-breakdown')}
-              className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#e0484e]/30 transition-all relative overflow-hidden">
+              className="group min-w-0 text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 2xl:p-4 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#e0484e]/30 transition-all relative overflow-hidden">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#e0484e] to-[#f87171]" />
               <div className="flex items-center gap-2 mb-3">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#e0484e]/15 to-[#e0484e]/5 grid place-items-center">
+                <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-[#e0484e]/15 to-[#e0484e]/5 grid place-items-center">
                   <TrendingDown size={15} className="text-[#e0484e]" />
                 </div>
-                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Expenses</span>
+                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)] truncate">Expenses</span>
               </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{money(d.kpis.totalExpenses)}</div>
-              <div className={cn('flex items-center gap-1 mt-2 text-xs font-semibold', d.kpis.expenseChange !== null && d.kpis.expenseChange <= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
+              <div className="font-mono tabular-nums text-2xl 2xl:text-[clamp(1.05rem,1.15vw,1.375rem)] leading-tight font-bold text-[var(--text-strong)] tracking-tight break-words">{money(d.kpis.totalExpenses)}</div>
+              <div className={cn('flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-2 text-xs font-semibold', d.kpis.expenseChange !== null && d.kpis.expenseChange <= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
                 {deltaText(d.kpis.expenseChange)}
                 <span className="text-[var(--text-faint)] font-normal">vs prior</span>
               </div>
@@ -285,16 +285,16 @@ export default function DashboardPage() {
 
             {/* Net Income */}
             <button onClick={() => router.push('/reports/profit-loss')}
-              className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#16a063]/30 transition-all relative overflow-hidden">
+              className="group min-w-0 text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 2xl:p-4 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#16a063]/30 transition-all relative overflow-hidden">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#16a063] to-[#4ade80]" />
               <div className="flex items-center gap-2 mb-3">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#16a063]/15 to-[#16a063]/5 grid place-items-center">
+                <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-[#16a063]/15 to-[#16a063]/5 grid place-items-center">
                   <DollarSign size={15} className="text-[#16a063]" />
                 </div>
-                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Net Income</span>
+                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)] truncate">Net Income</span>
               </div>
-              <div className={cn('font-mono tabular-nums text-2xl font-bold tracking-tight', d.kpis.netIncome >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>{moneySigned(d.kpis.netIncome)}</div>
-              <div className={cn('flex items-center gap-1 mt-2 text-xs font-semibold', d.kpis.incomeChange !== null && d.kpis.incomeChange >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
+              <div className={cn('font-mono tabular-nums text-2xl 2xl:text-[clamp(1.05rem,1.15vw,1.375rem)] leading-tight font-bold tracking-tight break-words', d.kpis.netIncome >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>{moneySigned(d.kpis.netIncome)}</div>
+              <div className={cn('flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-2 text-xs font-semibold', d.kpis.incomeChange !== null && d.kpis.incomeChange >= 0 ? 'text-[#16a063]' : 'text-[var(--danger)]')}>
                 {deltaText(d.kpis.incomeChange)}
                 <span className="text-[var(--text-faint)] font-normal">vs prior</span>
               </div>
@@ -302,20 +302,20 @@ export default function DashboardPage() {
 
             {/* Cash Position */}
             <button onClick={() => router.push('/banking')}
-              className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#7c3aed]/30 transition-all relative overflow-hidden">
+              className="group min-w-0 text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 2xl:p-4 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#7c3aed]/30 transition-all relative overflow-hidden">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#7c3aed] to-[#a78bfa]" />
               <div className="flex items-center gap-2 mb-3">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#7c3aed]/15 to-[#7c3aed]/5 grid place-items-center">
+                <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-[#7c3aed]/15 to-[#7c3aed]/5 grid place-items-center">
                   <Wallet size={15} className="text-[#7c3aed]" />
                 </div>
-                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Cash</span>
+                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)] truncate">Cash</span>
               </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{moneySigned(d.kpis.totalCash)}</div>
-              <div className="flex items-center gap-1 mt-2 text-xs font-medium text-[var(--text-muted)]">
+              <div className="font-mono tabular-nums text-2xl 2xl:text-[clamp(1.05rem,1.15vw,1.375rem)] leading-tight font-bold text-[var(--text-strong)] tracking-tight break-words">{moneySigned(d.kpis.totalCash)}</div>
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-2 text-xs font-medium text-[var(--text-muted)]">
                 <span>{d.bankAccounts.length} account{d.bankAccounts.length !== 1 ? 's' : ''}</span>
                 {totalUnreconciled > 0 && (
                   /* Phase 0 (P0-3): this count is unreconciled rows (reconciledAt null) — the same count the bank cards below label "to reconcile". It previously said "to review" here while the Banking review queue (a different definition) said 0. */
-                  <Badge variant="pending" className="ml-1">{totalUnreconciled} to reconcile</Badge>
+                  <Badge variant="pending">{totalUnreconciled} to reconcile</Badge>
                 )}
               </div>
             </button>
@@ -323,31 +323,31 @@ export default function DashboardPage() {
             {/* Credit Card Debt — only shown if CC accounts exist */}
             {d.kpis.totalCreditCardDebt !== 0 && (
               <button onClick={() => router.push('/banking')}
-                className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#ef4444]/30 transition-all relative overflow-hidden">
+                className="group min-w-0 text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 2xl:p-4 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#ef4444]/30 transition-all relative overflow-hidden">
                 <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#ef4444] to-[#f87171]" />
                 <div className="flex items-center gap-2 mb-3">
-                  <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#ef4444]/15 to-[#ef4444]/5 grid place-items-center">
+                  <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-[#ef4444]/15 to-[#ef4444]/5 grid place-items-center">
                     <CreditCard size={15} className="text-[#ef4444]" />
                   </div>
-                  <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">CC Debt</span>
+                  <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)] truncate">CC Debt</span>
                 </div>
-                <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{money(d.kpis.totalCreditCardDebt)}</div>
+                <div className="font-mono tabular-nums text-2xl 2xl:text-[clamp(1.05rem,1.15vw,1.375rem)] leading-tight font-bold text-[var(--text-strong)] tracking-tight break-words">{money(d.kpis.totalCreditCardDebt)}</div>
                 <div className="text-xs text-[var(--text-muted)] mt-2">Credit card balance{d.kpis.totalCreditCardDebt > 0 ? ' — money you owe' : ''}</div>
               </button>
             )}
 
             {/* Outstanding */}
             <button onClick={() => router.push('/invoices?status=overdue')}
-              className="group text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#d6961f]/30 transition-all relative overflow-hidden">
+              className="group min-w-0 text-left bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 2xl:p-4 shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[#d6961f]/30 transition-all relative overflow-hidden">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#d6961f] to-[#fbbf24]" />
               <div className="flex items-center gap-2 mb-3">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#d6961f]/15 to-[#d6961f]/5 grid place-items-center">
+                <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-[#d6961f]/15 to-[#d6961f]/5 grid place-items-center">
                   <Clock size={15} className="text-[#d6961f]" />
                 </div>
-                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">Outstanding</span>
+                <span className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)] truncate">Outstanding</span>
               </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-[var(--text-strong)] tracking-tight">{money(d.kpis.outstanding)}</div>
-              <div className="flex items-center gap-1 mt-2 text-xs font-medium text-[var(--text-muted)]">
+              <div className="font-mono tabular-nums text-2xl 2xl:text-[clamp(1.05rem,1.15vw,1.375rem)] leading-tight font-bold text-[var(--text-strong)] tracking-tight break-words">{money(d.kpis.outstanding)}</div>
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-2 text-xs font-medium text-[var(--text-muted)]">
                 <span>{d.kpis.outstandingCount} invoice{d.kpis.outstandingCount !== 1 ? 's' : ''}</span>
                 {d.kpis.outstandingCount > 0 && <span className="text-[var(--danger)]">due</span>}
               </div>
@@ -355,9 +355,9 @@ export default function DashboardPage() {
           </div>
 
           {/* ── Main Grid: Charts + Side Panel ── */}
-          <div className="grid grid-cols-3 gap-5 mb-5">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">
             {/* Cash Flow Chart */}
-            <div className="col-span-2 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-[var(--shadow-sm)]">
+            <div className="lg:col-span-2 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-[var(--shadow-sm)]">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-base font-bold text-[var(--text-strong)]">Cash Flow</h3>
