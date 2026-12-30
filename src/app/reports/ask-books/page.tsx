@@ -20,10 +20,29 @@ interface LibraryIntent {
 interface AnswerFigure { label: string; amount: number }
 interface AnswerRow { label: string; detail?: string | null; amount: number }
 
+interface JournalCitation {
+  entryId: string;
+  date: string;
+  accountCode: string;
+  accountName: string;
+  description: string;
+  signedAmount: number;
+  href: string;
+}
+
+interface ExecutionProof {
+  astSummary: string;
+  formula: string;
+  tenantScoped: true;
+  journalLinesScanned: number;
+  citedEntries: JournalCitation[];
+  proofDigest: string;
+}
+
 type AskResponse =
   | {
       status: 'answered';
-      source: 'matcher' | 'llm';
+      source: 'dsl' | 'matcher' | 'llm';
       answer: {
         intentId: string;
         title: string;
@@ -32,6 +51,7 @@ type AskResponse =
         rows: AnswerRow[];
         workings: string;
         sourceReport: { label: string; href: string };
+        proof?: ExecutionProof;
       };
     }
   | {
@@ -203,6 +223,34 @@ function ExchangeCard({ exchange, onAsk }: { exchange: Exchange; onAsk: (q: stri
               </div>
             )}
             <p className="text-xs text-[var(--text-muted)] mt-3">{response.answer.workings}</p>
+            {response.answer.proof && (
+              <div className="mt-3 rounded-[var(--r-lg)] border border-[var(--info-soft-border)] bg-[var(--info-soft)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] font-semibold text-[var(--info)]">
+                    <ShieldCheck size={13} /> Verified Execution Proof · Tenant-Scoped GL
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                    {response.answer.proof.proofDigest} · {response.answer.proof.journalLinesScanned} GL lines
+                  </span>
+                </div>
+                <div className="font-mono text-xs text-[var(--text-strong)] mt-1.5 break-words">
+                  {response.answer.proof.formula}
+                </div>
+                {response.answer.proof.citedEntries.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-[var(--info-soft-border)] flex flex-wrap gap-1.5">
+                    {response.answer.proof.citedEntries.slice(0, 6).map((c) => (
+                      <Link
+                        key={`${c.entryId}-${c.accountCode}`}
+                        href={c.href}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono bg-[var(--surface)] border border-[var(--border)] rounded px-2 py-0.5 text-[var(--text)] hover:border-[var(--info)] hover:text-[var(--info)] transition-colors"
+                      >
+                        {c.date} · {c.accountCode} · {N(c.signedAmount)}
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <Link
               href={response.answer.sourceReport.href}
               className="text-xs font-medium text-[var(--accent)] inline-flex items-center gap-1 mt-2"

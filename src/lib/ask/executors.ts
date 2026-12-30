@@ -39,6 +39,7 @@ import { fiscalContextOf, shareholderSummary, termLoanSummary, type FiscalContex
 import { anchorMonthDay, firstFiscalYearOf } from '@/lib/fiscal-year';
 import { comparisonPeriodOf, formatPeriodLabel, type PeriodContext, type ResolvedPeriod } from './periods';
 import { intentById, type ValidatedParams } from './intents';
+import type { ExecutionProof } from './dsl-executor';
 
 // ── Answer shape ─────────────────────────────────────────────────────
 
@@ -62,6 +63,8 @@ export interface AskAnswer {
   /** How the figures were produced: report, period, filters. */
   workings: string;
   sourceReport: { label: string; href: string };
+  /** Deterministic tenant-scoped execution proof with row-level journal citations (DSL queries). */
+  proof?: ExecutionProof;
 }
 
 export class AskUnavailableError extends Error {}
