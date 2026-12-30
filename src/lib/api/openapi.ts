@@ -307,6 +307,73 @@ export function openapiDocument(): object {
       '/reports/ap-aging': {
         get: { operationId: 'apAging', summary: 'AP aging buckets as of a date.', parameters: [{ name: 'asOf', in: 'query', schema: { type: 'string', format: 'date' } }], responses: { '200': { description: 'Buckets + meta' } } },
       },
+      '/reports/books-health': {
+        get: {
+          operationId: 'booksHealth',
+          summary: 'Deterministic 11-check Books Health & Canadian CRA Tax Compliance Radar scorecard (read).',
+          parameters: [{ name: 'asOf', in: 'query', schema: { type: 'string', format: 'date' } }],
+          responses: { '200': { description: 'Health report + checks + dismissedCount + meta' } },
+        },
+      },
+      '/reports/gifi-summary': {
+        get: {
+          operationId: 'gifiSummary',
+          summary: 'CRA T2 GIFI-grouped trial balance rollup for Nexvar Tax & corporate tax filing (read).',
+          parameters: [{ name: 'asOf', in: 'query', schema: { type: 'string', format: 'date' } }],
+          responses: { '200': { description: 'GIFI buckets, unmapped accounts, balance proof + meta' } },
+        },
+      },
+      '/ask': {
+        post: {
+          operationId: 'askYourBooks',
+          summary: 'Deterministic Ask Your Books financial query DSL with verifiable row-level journal citation proofs and pre-LLM adversarial guard (read).',
+          parameters: [
+            {
+              name: 'Idempotency-Key',
+              in: 'header',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Optional on read-only query endpoints.',
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['question'],
+                  properties: {
+                    question: { type: 'string', minLength: 3, maxLength: 500 },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '200': { description: 'Deterministic answer + ExecutionProof + meta' } },
+        },
+      },
+      '/mcp': {
+        get: {
+          operationId: 'getMcpManifest',
+          summary: 'Public discovery manifest for LedgerPro’s read-only Model Context Protocol (MCP) JSON-RPC 2.0 server.',
+          responses: { '200': { description: 'MCP protocol version, transport, tool & resource directory' } },
+        },
+        post: {
+          operationId: 'callMcpServer',
+          summary: 'Authenticated read-only MCP JSON-RPC 2.0 server (initialize, ping, tools/list, tools/call, resources/list, resources/read). Strictly tenant-scoped to the API key.',
+          parameters: [
+            {
+              name: 'Idempotency-Key',
+              in: 'header',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Optional on read-only JSON-RPC calls.',
+            },
+          ],
+          responses: { '200': { description: 'JSON-RPC 2.0 result or error envelope' } },
+        },
+      },
     },
     components: {
       securitySchemes: {
