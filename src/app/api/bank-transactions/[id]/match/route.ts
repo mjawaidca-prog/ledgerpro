@@ -3,14 +3,16 @@ import { safeErrorResponse } from '@/lib/api/safe-error';
 import { requireCompany, auditLog, closedPeriodGuard, accountLockedGuard } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 import { resolveRate } from '@/lib/fx/rate';
-import { postInvoicePayment, postBillPayment } from '@/lib/journal';
+import { postInvoicePayment, postBillPayment, postJournalEntry } from '@/lib/journal';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * POST /api/bank-transactions/[id]/match — match a bank row to one or more
  * open documents and post the payments. Σ doc amounts must equal |tx.amount|
- * to the cent (or holdRemainder posts the excess as a payment on account).
+ * to the cent (or holdRemainder posts the excess as a payment on account,
+ * or explicit `fee` records a netted merchant/wire fee deducted from an
+ * inflow deposit: DR Bank/Merchant Fees, CR Bank).
  * FX documents route through the FX settlement engine.
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
@@ -21,6 +23,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const body = await req.json();
     const docs: { type: 'invoice' | 'bill'; id: string; amount: number }[] = Array.isArray(body.docs) ? body.docs : [];
     const holdRemainder = Boolean(body.holdRemainder);
+    const feeInput =
+      body.fee && typeof body.fee === 'object' && Number(body.fee.amount) > 0
+        ? {
+            amount: Math.round(Number(body.fee.amount) * 100) / 100,
+            accountCode: typeof body.fee.accountCode === 'string' ? body.fee.accountCode.trim() : null,
+            label: typeof body.fee.label === 'string' ? body.fee.label.trim().slice(0, 120) : 'Merchant / processing fee',
+          }
+        : null;
 
     const tx = await db.transaction.findUnique({
       where: { id: params.id, companyId },
@@ -39,7 +49,48 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     const docTotal = docs.reduce((s, d) => s + Number(d.amount), 0);
     const rowAmount = Math.abs(Number(tx.amount));
-    if (Math.abs(docTotal - rowAmount) > 0.01 && !holdRemainder) {
+
+    let feeAccountCode: string | null = null;
+    if (feeInput) {
+      if (Number(tx.amount) <= 0 || docs.length === 0 || docs.some((d) => d.type !== 'invoice')) {
+        return NextResponse.json(
+          { error: 'Netted processor-fee matching applies only to inflow deposits settling open invoices.' },
+          { status: 400 }
+        );
+      }
+      if (tx.currency !== homeCurrency) {
+        return NextResponse.json(
+          { error: `Netted processor-fee posting currently requires home-currency (${homeCurrency}) bank accounts.` },
+          { status: 400 }
+        );
+      }
+      if (Math.abs((docTotal - feeInput.amount) - rowAmount) > 0.01) {
+        return NextResponse.json(
+          {
+            error: `Gross invoices (${docTotal.toFixed(2)}) minus fee (${feeInput.amount.toFixed(2)}) must equal the bank deposit (${rowAmount.toFixed(2)}).`,
+          },
+          { status: 400 }
+        );
+      }
+      // Resolve an active bank/merchant fee expense account for this company
+      const expenseAccounts = await db.chartOfAccount.findMany({
+        where: { companyId, type: 'expense', active: true },
+        select: { code: true, name: true, gifiCode: true },
+        orderBy: { code: 'asc' },
+      });
+      const resolvedFeeAcct =
+        (feeInput.accountCode ? expenseAccounts.find((a) => a.code === feeInput.accountCode) : null) ??
+        expenseAccounts.find((a) => a.code === '6900') ??
+        expenseAccounts.find((a) => a.gifiCode === '8715') ??
+        expenseAccounts.find((a) => /bank\s*(fee|charge)|merchant\s*fee|processing\s*fee/i.test(a.name));
+      if (!resolvedFeeAcct) {
+        return NextResponse.json(
+          { error: 'No active Bank Fees or Merchant Fees expense account found. Create one in Chart of Accounts (e.g. 6900 Bank Fees) first.' },
+          { status: 400 }
+        );
+      }
+      feeAccountCode = resolvedFeeAcct.code;
+    } else if (Math.abs(docTotal - rowAmount) > 0.01 && !holdRemainder) {
       return NextResponse.json(
         { error: `The selected documents total ${docTotal.toFixed(2)} against a deposit of ${rowAmount.toFixed(2)}. Tick another document or hold the remainder on account.` },
         { status: 400 }
@@ -128,6 +179,34 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       }
     }
 
+    if (feeInput && feeAccountCode) {
+      const feeEntry = await postJournalEntry(
+        {
+          entryDate: tx.date,
+          description: `${feeInput.label} — ${tx.description}`,
+          sourceType: 'payment',
+          sourceId: tx.id,
+          createdBy: userId ?? undefined,
+          lines: [
+            {
+              glAccountCode: feeAccountCode,
+              debit: feeInput.amount,
+              credit: 0,
+              description: feeInput.label,
+            },
+            {
+              glAccountCode: tx.account!.glAccountCode!,
+              debit: 0,
+              credit: feeInput.amount,
+              description: `Fee deducted from deposit — ${tx.description}`,
+            },
+          ],
+        },
+        companyId,
+      );
+      entries.push(feeEntry.id);
+    }
+
     await db.transaction.update({
       where: { id: params.id },
       data: {
@@ -137,7 +216,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       },
     });
 
-    await auditLog(companyId, userId, 'bank_transaction.match', 'transaction', params.id, { docs } as any);
+    await auditLog(
+      companyId,
+      userId,
+      'bank_transaction.match',
+      'transaction',
+      params.id,
+      (feeInput && feeAccountCode
+        ? { docs, fee: { amount: feeInput.amount, accountCode: feeAccountCode, label: feeInput.label } }
+        : { docs }) as any,
+    );
 
     return NextResponse.json({ data: { entries, matchedDocs: docs } }, { status: 201 });
   } catch (err: any) {

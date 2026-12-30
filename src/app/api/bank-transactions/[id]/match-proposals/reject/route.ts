@@ -21,7 +21,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     if (!tx) return NextResponse.json({ error: 'Transaction not found.' }, { status: 404 });
 
     const body = await req.json();
-    const kind = body.kind === 'split' ? 'split' : body.kind === 'doc_remainder' ? 'doc_remainder' : 'single';
+    const kind =
+      body.kind === 'split'
+        ? 'split'
+        : body.kind === 'netted_fee'
+          ? 'netted_fee'
+          : body.kind === 'doc_remainder'
+            ? 'doc_remainder'
+            : 'single';
     const targets: { type: string; id: string; ref?: string | null }[] = Array.isArray(body.targets)
       ? body.targets.filter((t: any) => t && typeof t.type === 'string' && typeof t.id === 'string')
       : [];

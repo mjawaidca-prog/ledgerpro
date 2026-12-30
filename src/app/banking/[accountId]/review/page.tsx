@@ -45,9 +45,17 @@ interface MatchSuggestion {
 
 // Reconciliation assistant (Phase 3 item 1) — ranked match proposals.
 interface MatchProposal {
-  kind: 'single' | 'split' | 'doc_remainder';
+  kind: 'single' | 'split' | 'netted_fee' | 'doc_remainder';
   targets: { type: 'invoice' | 'bill' | 'journal'; id: string; ref: string; contactName: string | null; amount: number }[];
   remainder: number;
+  feeBreakdown?: {
+    grossAmount: number;
+    netAmount: number;
+    feeAmount: number;
+    effectiveRatePct: number;
+    matchedSchedule: string | null;
+    processorProvider: string | null;
+  };
   confidence: number;
   tier: 'high' | 'likely';
   reasons: string[];
@@ -241,7 +249,11 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
     }
   };
 
-  const postMatch = async (docs: { type: string; id: string; amount: number }[], holdRemainder = false) => {
+  const postMatch = async (
+    docs: { type: string; id: string; amount: number }[],
+    holdRemainder = false,
+    fee?: { amount: number; label?: string },
+  ) => {
     if (!selected) return;
     setBusy(true);
     setError(null);
@@ -249,7 +261,7 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
       const res = await fetchWithTenantHeaders(`/api/bank-transactions/${selected.id}/match`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ docs, holdRemainder }),
+        body: JSON.stringify({ docs, holdRemainder, ...(fee ? { fee } : {}) }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? 'Failed');
@@ -269,9 +281,17 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
   const confirmProposal = async (p: MatchProposal) => {
     if (!selected) return;
     if (p.targets.every((t) => t.type !== 'journal')) {
+      const fee =
+        p.kind === 'netted_fee' && p.feeBreakdown
+          ? {
+              amount: p.feeBreakdown.feeAmount,
+              label: p.feeBreakdown.matchedSchedule ?? p.feeBreakdown.processorProvider ?? 'Merchant / processing fee',
+            }
+          : undefined;
       await postMatch(
         p.targets.map((t) => ({ type: t.type, id: t.id, amount: t.amount })),
-        p.kind === 'doc_remainder'
+        p.kind === 'doc_remainder',
+        fee,
       );
       return;
     }
@@ -482,11 +502,20 @@ export default function ReviewPage({ params }: { params: { accountId: string } }
                     <div key={i} className="rounded-[var(--r-lg)] bg-[var(--surface-2)] border border-[var(--border)] p-3.5">
                       <div className="font-mono text-[10px] uppercase tracking-[0.10em] text-[var(--text-muted)]">
                         {p.tier === 'high' ? 'High confidence' : 'Likely match'} · {Math.round(p.confidence * 100)}%
-                        {p.kind === 'split' ? ' · Split' : p.kind === 'doc_remainder' ? ' · Partial + remainder' : p.targets[0].type === 'journal' ? ' · Existing entry' : ''}
+                        {p.kind === 'split'
+                          ? ' · Split'
+                          : p.kind === 'netted_fee' && p.feeBreakdown
+                            ? ` · Netted fee (${p.feeBreakdown.effectiveRatePct.toFixed(2)}%)`
+                            : p.kind === 'doc_remainder'
+                              ? ' · Partial + remainder'
+                              : p.targets[0].type === 'journal'
+                                ? ' · Existing entry'
+                                : ''}
                       </div>
                       <div className="text-[14px] font-semibold text-[var(--text-strong)] mt-1">
                         {p.targets.map((t) => (t.type === 'journal' ? `Journal entry · ${N(t.amount)}` : `${t.ref}${t.contactName ? ` · ${t.contactName}` : ''} · ${N(t.amount)}`)).join('  +  ')}
                         {p.kind === 'doc_remainder' ? `  +  ${N(p.remainder)} on account` : ''}
+                        {p.kind === 'netted_fee' && p.feeBreakdown ? `  −  ${N(p.feeBreakdown.feeAmount)} fee` : ''}
                       </div>
                       <ul className="text-xs text-[var(--text-muted)] mt-1 space-y-0.5">
                         {p.reasons.map((r, j) => (
