@@ -5,7 +5,8 @@
 //   2. Plaid Link — the hosted consent modal (never rebuilt; §3.3 of the
 //      handoff: ship Plaid's SDK)
 //   3. Select accounts — mapping form with the server-side rules mirrored
-//      client-side for immediate feedback
+//      client-side for immediate feedback; also reused to remap an
+//      existing connection whose accounts are unmapped or not linked
 //   4. Connected — connection cards, tiles, sync log, settings, disconnect
 //   5. Reconnect — Link re-opened in update mode for non-active statuses
 
@@ -20,6 +21,9 @@ import { useSession } from 'next-auth/react';
 import {
   ArrowLeft, Landmark, RefreshCw, Settings2, Unplug, Loader2, CircleAlert, Check,
 } from 'lucide-react';
+import {
+  initialMapping, isUnmapped, needsMapping, skippedSyncMessage, takenGlIds, validateMapping,
+} from '@/lib/bank-feed/mapping-ui';
 
 const PLAID_LINK_SRC = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js';
 const LINK_SESSION_KEY = 'ledgerpro.bankLink';
@@ -81,6 +85,7 @@ export default function BankFeedsPage() {
   const [glAccounts, setGlAccounts] = useState<GlAccount[]>([]);
   const [message, setMessage] = useState<{ type: 'success' | 'danger'; text: string } | null>(null);
   const [pendingConnection, setPendingConnection] = useState<Connection | null>(null); // select-accounts state
+  const [remapping, setRemapping] = useState(false); // pendingConnection is an existing connection being remapped
   const [mapping, setMapping] = useState<Record<string, { feeding: boolean; glId: string }>>({});
   const [savingMapping, setSavingMapping] = useState(false);
   const [syncing, setSyncing] = useState<string | null>(null);
@@ -176,6 +181,7 @@ export default function BankFeedsPage() {
           const exJson = await exRes.json();
           if (!exRes.ok) throw new Error(exJson.error || 'Could not connect the bank.');
           await fetchConnections();
+          setRemapping(false);
           setPendingConnection({ ...exJson.data, id: exJson.data.connectionId, accounts: exJson.data.accounts.map((a: any) => ({ ...a, financialAccountId: null })), recentSyncs: [], cadence: 'daily', autoCategorize: true, notifyOnFailure: true, lastSyncAt: null, consentExpiresAt: exJson.data.consentExpiresAt, createdAt: new Date().toISOString() } as Connection);
           setMapping(Object.fromEntries(exJson.data.accounts.filter((a: any) => a.isFeeding).map((a: any) => [a.providerAccountId, { feeding: true, glId: bestGuessGlId(a) }])));
         } catch (err: any) {
@@ -189,18 +195,28 @@ export default function BankFeedsPage() {
     return matches[0]?.id ?? '';
   }
 
+  // Existing connections reuse the select-accounts form: accounts left
+  // unmapped (or never linked) after connecting can be mapped here
+  // without reconnecting the bank. Existing mappings are preserved.
+  function openRemapping(connection: Connection) {
+    setMessage(null);
+    setRemapping(true);
+    setPendingConnection(connection);
+    setMapping(initialMapping(connection.accounts));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closeMapping() {
+    setPendingConnection(null);
+    setRemapping(false);
+  }
+
   async function handleSaveMapping() {
     if (!pendingConnection) return;
-    const feedingEntries = Object.entries(mapping).filter(([, v]) => v.feeding);
-    if (!feedingEntries.length) {
-      setMessage({ type: 'danger', text: 'Choose at least one account to feed.' });
+    const validationError = validateMapping(mapping);
+    if (validationError) {
+      setMessage({ type: 'danger', text: validationError });
       return;
-    }
-    for (const [, v] of feedingEntries) {
-      if (!v.glId) {
-        setMessage({ type: 'danger', text: 'Link a ledger account before this account can feed.' });
-        return;
-      }
     }
     setSavingMapping(true);
     try {
@@ -224,9 +240,9 @@ export default function BankFeedsPage() {
       const syncResponse = await fetch(`/api/plaid/connections/${pendingConnection.id}/sync`, { method: 'POST' });
       if (!syncResponse.ok) throw new Error('Account mapping saved, but the first sync failed. Retry Sync now or contact support.');
       const syncResult = await syncResponse.json();
-      if (syncResult.data?.skipped) throw new Error('Account mapping saved, but sync was not started. Check pilot access or an existing sync before retrying.');
-      setPendingConnection(null);
-      setMessage({ type: 'success', text: 'Account mapping saved and the first sync completed.' });
+      if (syncResult.data?.skipped) throw new Error('Account mapping saved, but sync was skipped — another sync may already be running, or this company may not have bank-feed pilot access yet. Retry Sync now in a few minutes.');
+      closeMapping();
+      setMessage({ type: 'success', text: `Account mapping saved. Sync complete — ${syncResult.data?.added ?? 0} new, ${syncResult.data?.deduped ?? 0} duplicates filtered.` });
       await fetchConnections();
     } catch (err: any) {
       setMessage({ type: 'danger', text: err.message });
@@ -235,14 +251,14 @@ export default function BankFeedsPage() {
     }
   }
 
-  async function handleSyncNow(id: string) {
+  async function handleSyncNow(id: string, accounts?: ConnectionAccount[]) {
     setSyncing(id);
     setMessage(null);
     try {
       const res = await fetch(`/api/plaid/connections/${id}/sync`, { method: 'POST' });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Sync failed.');
-      if (json.data?.skipped) throw new Error('Sync did not start. Check pilot access or retry after the current sync finishes.');
+      if (json.data?.skipped) throw new Error(accounts ? skippedSyncMessage(accounts) : 'Sync did not start. Another sync may already be running, or this company may not have bank-feed pilot access yet. Retry in a few minutes.');
       setMessage({ type: 'success', text: `Sync complete — ${json.data.added} new, ${json.data.deduped} duplicates filtered.` });
       await fetchConnections();
     } catch (err: any) {
@@ -379,8 +395,13 @@ export default function BankFeedsPage() {
         {/* ── State 3: select accounts ── */}
         {pendingConnection && (
           <Card>
-            <CardHeader><h2 className="font-medium">Choose which accounts feed — {pendingConnection.institutionName}</h2></CardHeader>
+            <CardHeader><h2 className="font-medium">{remapping ? 'Map accounts' : 'Choose which accounts feed'} — {pendingConnection.institutionName}</h2></CardHeader>
             <CardBody>
+              {remapping && pendingConnection.accounts.some(isUnmapped) && (
+                <Alert variant="warning" className="mb-3">
+                  <CircleAlert size={14} /> Some accounts are feeding without a ledger account linked, so their transactions cannot import. Link each account below, then save — sync runs right after.
+                </Alert>
+              )}
               <div className="space-y-3">
                 {pendingConnection.accounts.map((a) => {
                   const m = mapping[a.providerAccountId] ?? { feeding: a.isFeeding, glId: '' };
@@ -407,7 +428,9 @@ export default function BankFeedsPage() {
                         >
                           <option value="">Link a ledger account…</option>
                           {glAccounts.filter((g) => g.currency === a.currency && (isCredit ? g.kind === 'creditcard' : g.kind !== 'creditcard')).map((g) => (
-                            <option key={g.id} value={g.id}>{g.name}</option>
+                            <option key={g.id} value={g.id} disabled={takenGlIds(mapping, a.providerAccountId).has(g.id)}>
+                              {g.name}{takenGlIds(mapping, a.providerAccountId).has(g.id) ? ' (already linked above)' : ''}
+                            </option>
                           ))}
                         </select>
                       ) : (
@@ -418,9 +441,9 @@ export default function BankFeedsPage() {
                 })}
               </div>
               <div className="flex justify-end gap-2 mt-4">
-                <Button variant="ghost" onClick={() => setPendingConnection(null)}>Cancel</Button>
+                <Button variant="ghost" onClick={closeMapping}>Cancel</Button>
                 <Button variant="primary" onClick={handleSaveMapping} disabled={savingMapping}>
-                  {savingMapping ? <Loader2 size={14} className="animate-spin" /> : null} Start the feed
+                  {savingMapping ? <Loader2 size={14} className="animate-spin" /> : null} {remapping ? 'Save mapping & sync' : 'Start the feed'}
                 </Button>
               </div>
             </CardBody>
@@ -441,7 +464,10 @@ export default function BankFeedsPage() {
                   </div>
                   <div className="flex gap-2">
                     {meta.action && <Button variant="secondary" onClick={() => handleReconnect(c)}>{meta.action}</Button>}
-                    <Button variant="secondary" onClick={() => handleSyncNow(c.id)} disabled={syncing === c.id}>
+                    {needsMapping(c.accounts) && (
+                      <Button variant="secondary" onClick={() => openRemapping(c)}>Map accounts</Button>
+                    )}
+                    <Button variant="secondary" onClick={() => handleSyncNow(c.id, c.accounts)} disabled={syncing === c.id}>
                       {syncing === c.id ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Sync now
                     </Button>
                     <Button variant="secondary" onClick={() => router.push('/banking')}>
@@ -455,6 +481,11 @@ export default function BankFeedsPage() {
                 </div>
               </CardHeader>
               <CardBody>
+                {c.accounts.some(isUnmapped) && (
+                  <Alert variant="warning" className="mb-3">
+                    <CircleAlert size={14} /> {c.accounts.filter(isUnmapped).length} account{c.accounts.filter(isUnmapped).length === 1 ? ' is' : 's are'} feeding without a ledger account linked — transactions cannot import until you map {c.accounts.filter(isUnmapped).length === 1 ? 'it' : 'them'}. Use “Map accounts” above.
+                  </Alert>
+                )}
                 <div className="space-y-1.5">
                   {c.accounts.map((a) => (
                     <div key={a.providerAccountId} className="flex items-center justify-between rounded border px-3 py-2">
@@ -463,7 +494,13 @@ export default function BankFeedsPage() {
                         <div className="text-xs text-muted-foreground font-mono">{a.subtype.toUpperCase()} · ··{a.mask} · {a.currency}</div>
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="text-xs text-muted-foreground">{a.isFeeding ? 'Feeding' : 'Not linked'}</span>
+                        <span className={`text-xs ${isUnmapped(a) ? 'text-red-600 font-medium' : 'text-muted-foreground'}`}>
+                          {isUnmapped(a)
+                            ? 'Feeding — not mapped'
+                            : a.isFeeding
+                              ? `Feeding → ${glAccounts.find((g) => g.id === a.financialAccountId)?.name ?? 'ledger account'}`
+                              : 'Not linked'}
+                        </span>
                         <span className="text-sm font-mono">{typeof a.currentBalance === 'number' ? a.currentBalance.toFixed(2) : a.currentBalance}</span>
                       </div>
                     </div>
