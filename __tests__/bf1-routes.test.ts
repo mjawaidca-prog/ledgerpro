@@ -4,6 +4,7 @@ process.env.BANK_FEED_KEK = Buffer.alloc(32, 7).toString('base64');
 
 const mockConnectionCreate = jest.fn();
 const mockConnectionFindFirst = jest.fn();
+const mockConnectionUpdate = jest.fn();
 const mockConnectionDelete = jest.fn();
 const mockFeedAccountUpdate = jest.fn();
 const mockFeedAccountFindFirst = jest.fn();
@@ -17,6 +18,7 @@ jest.mock('@/lib/db', () => ({
     bankConnection: {
       create: (...a: unknown[]) => mockConnectionCreate(...a),
       findFirst: (...a: unknown[]) => mockConnectionFindFirst(...a),
+      update: (...a: unknown[]) => mockConnectionUpdate(...a),
       delete: (...a: unknown[]) => mockConnectionDelete(...a),
     },
     bankFeedAccount: {
@@ -167,11 +169,41 @@ describe('BF-1 account mapping route', () => {
     );
   });
 
-  test('cannot add an account after the connection cursor advanced', async () => {
-    mockConnectionFindFirst.mockResolvedValue({ id: 'conn-1', transactionsCursor: 'cursor-after-history', accounts: [{ providerAccountId: 'pa-1', currency: 'CAD', subtype: 'checking', financialAccountId: null, isFeeding: false }] });
+  test('enabling a previously unlinked account after sync succeeds and resets transactionsCursor to null', async () => {
+    mockConnectionFindFirst.mockResolvedValue({
+      id: 'conn-1',
+      transactionsCursor: 'cursor-after-history',
+      accounts: [{ providerAccountId: 'pa-1', currency: 'CAD', subtype: 'checking', financialAccountId: null, isFeeding: false }],
+    });
+    mockFinancialAccountFindFirst.mockResolvedValue({ id: 'fa-1', currency: 'CAD', kind: 'checking' });
+    mockFeedAccountFindFirst.mockResolvedValue(null);
+    mockConnectionUpdate.mockResolvedValue({});
+
     const res = await accountsRoute(req({ accounts: [{ providerAccountId: 'pa-1', is_feeding: true, financialAccountId: 'fa-1' }] }), { params: { id: 'conn-1' } } as any);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.cursorReset).toBe(true);
+    expect(body.data.addedAccounts).toBe(1);
+    expect(mockFeedAccountUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { isFeeding: true, financialAccountId: 'fa-1' } }),
+    );
+    expect(mockConnectionUpdate).toHaveBeenCalledWith({
+      where: { id: 'conn-1' },
+      data: { transactionsCursor: null },
+    });
+  });
+
+  test('still blocks repointing an already-feeding mapped account after the connection cursor advanced', async () => {
+    mockConnectionFindFirst.mockResolvedValue({
+      id: 'conn-1',
+      transactionsCursor: 'cursor-after-history',
+      accounts: [{ providerAccountId: 'pa-1', currency: 'CAD', subtype: 'checking', financialAccountId: 'fa-old', isFeeding: true }],
+    });
+    const res = await accountsRoute(req({ accounts: [{ providerAccountId: 'pa-1', is_feeding: true, financialAccountId: 'fa-new' }] }), { params: { id: 'conn-1' } } as any);
     expect(res.status).toBe(400);
+    expect((await res.json()).fields['pa-1']).toMatch(/already feeding a different ledger account/i);
     expect(mockFeedAccountUpdate).not.toHaveBeenCalled();
+    expect(mockConnectionUpdate).not.toHaveBeenCalled();
   });
 });
 

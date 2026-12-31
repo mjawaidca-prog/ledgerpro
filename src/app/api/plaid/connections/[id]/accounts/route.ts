@@ -40,6 +40,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     const byProviderId = new Map(connection.accounts.map((a) => [a.providerAccountId, a]));
     const errors: Record<string, string> = {};
     const selected = new Set<string>();
+    const newlyEnabledAfterSync: string[] = [];
 
     for (const u of updates) {
       const key = u.providerAccountId;
@@ -61,9 +62,19 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
         continue;
       }
       selected.add(financialAccountId!);
-      if (connection.transactionsCursor && (existing.financialAccountId !== financialAccountId || !existing.isFeeding)) {
-        errors[key] = 'This connection has already synchronized. Contact support to add or change accounts without missing history.';
-        continue;
+      const wasMappedAndFeeding = existing.isFeeding && Boolean(existing.financialAccountId);
+      if (connection.transactionsCursor) {
+        if (wasMappedAndFeeding && existing.financialAccountId !== financialAccountId) {
+          errors[key] = 'This account is already feeding a different ledger account. Contact support to remap it without mixing histories.';
+          continue;
+        }
+        if (!wasMappedAndFeeding) {
+          // Enabling a previously unlinked account after initial sync: safe when
+          // we reset transactionsCursor to null so the next sync replays Plaid's
+          // full window for the new account while provider-link dedupe skips
+          // already-imported transactions for existing feeding accounts.
+          newlyEnabledAfterSync.push(key);
+        }
       }
 
       const gl = await tx.financialAccount.findFirst({
@@ -108,11 +119,27 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       });
     }
 
+    const shouldResetCursor = newlyEnabledAfterSync.length > 0 && Boolean(connection.transactionsCursor);
+    if (shouldResetCursor) {
+      await tx.bankConnection.update({
+        where: { id: params.id },
+        data: { transactionsCursor: null },
+      });
+    }
+
     await auditLog(session.companyId!, session.userId, 'bank_feed.accounts.map', 'bank_connection', params.id, undefined, {
       mapped: updates.length,
+      cursorReset: shouldResetCursor,
+      addedAccounts: newlyEnabledAfterSync.length,
     });
 
-    return NextResponse.json({ data: { mapped: updates.length } });
+    return NextResponse.json({
+      data: {
+        mapped: updates.length,
+        cursorReset: shouldResetCursor,
+        addedAccounts: newlyEnabledAfterSync.length,
+      },
+    });
     }, { maxWait: 15000, timeout: 60000 });
   } catch (error) {
     console.error('PATCH /api/plaid/connections/[id]/accounts error:', error);
