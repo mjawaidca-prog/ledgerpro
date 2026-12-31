@@ -7,6 +7,7 @@ const mockChartOfAccountFindMany = jest.fn();
 const mockChartOfAccountCreateMany = jest.fn();
 const mockCompanyFindUnique = jest.fn();
 const mockConnectionFindFirst = jest.fn();
+const mockConnectionUpdate = jest.fn();
 const mockFeedAccountFindFirst = jest.fn();
 const mockFeedAccountUpdate = jest.fn();
 
@@ -28,6 +29,7 @@ jest.mock('@/lib/db', () => ({
     },
     bankConnection: {
       findFirst: (...a: unknown[]) => mockConnectionFindFirst(...a),
+      update: (...a: unknown[]) => mockConnectionUpdate(...a),
     },
     bankFeedAccount: {
       findFirst: (...a: unknown[]) => mockFeedAccountFindFirst(...a),
@@ -233,5 +235,100 @@ describe('PATCH /api/plaid/connections/[id]/accounts — loan subtype enforcemen
     expect(res.status).toBe(400);
     const json = await res.json();
     expect(json.fields['pa-9734']).toMatch(/asset account, not a loan/i);
+  });
+
+  test('adds previously unlinked Plaid loan account on an already-synced connection and resets cursor for safe dedupe replay', async () => {
+    mockConnectionFindFirst.mockResolvedValue({
+      id: 'conn-1',
+      companyId: 'co-test',
+      transactionsCursor: 'cursor-dec-28',
+      accounts: [
+        { providerAccountId: 'pa-9734', subtype: 'checking', currency: 'CAD', isFeeding: true, financialAccountId: 'fa-9734' },
+        { providerAccountId: 'pa-1243', subtype: 'checking', currency: 'CAD', isFeeding: true, financialAccountId: 'fa-1243' },
+        { providerAccountId: 'pa-4526', subtype: 'credit card', currency: 'CAD', isFeeding: true, financialAccountId: 'fa-4526' },
+        { providerAccountId: 'pa-7001', subtype: 'loan', currency: 'CAD', isFeeding: false, financialAccountId: null },
+      ],
+    });
+    mockFinancialAccountFindFirst.mockImplementation(async ({ where }: any) => {
+      if (where.id === 'fa-9734') return { id: 'fa-9734', currency: 'CAD', kind: 'checking', name: 'Current 9734' };
+      if (where.id === 'fa-1243') return { id: 'fa-1243', currency: 'CAD', kind: 'checking', name: 'Current 1243' };
+      if (where.id === 'fa-4526') return { id: 'fa-4526', currency: 'CAD', kind: 'creditcard', name: 'Mastercard 4526' };
+      if (where.id === 'fa-7001') return { id: 'fa-7001', currency: 'CAD', kind: 'loan', name: 'Jackson Loan 7001' };
+      return null;
+    });
+    mockConnectionUpdate.mockResolvedValue({});
+
+    const res = await mapAccountsRoute(
+      makeMapReq({
+        accounts: [
+          { providerAccountId: 'pa-9734', is_feeding: true, financialAccountId: 'fa-9734' },
+          { providerAccountId: 'pa-1243', is_feeding: true, financialAccountId: 'fa-1243' },
+          { providerAccountId: 'pa-4526', is_feeding: true, financialAccountId: 'fa-4526' },
+          { providerAccountId: 'pa-7001', is_feeding: true, financialAccountId: 'fa-7001' },
+        ],
+      }),
+      { params: { id: 'conn-1' } },
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data).toEqual({ mapped: 4, cursorReset: true, addedAccounts: 1 });
+    expect(mockFeedAccountUpdate).toHaveBeenCalledTimes(4);
+    expect(mockConnectionUpdate).toHaveBeenCalledWith({
+      where: { id: 'conn-1' },
+      data: { transactionsCursor: null },
+    });
+  });
+
+  test('does not reset cursor when saving unchanged existing mappings on a synced connection', async () => {
+    mockConnectionFindFirst.mockResolvedValue({
+      id: 'conn-1',
+      companyId: 'co-test',
+      transactionsCursor: 'cursor-dec-28',
+      accounts: [
+        { providerAccountId: 'pa-9734', subtype: 'checking', currency: 'CAD', isFeeding: true, financialAccountId: 'fa-9734' },
+        { providerAccountId: 'pa-7001', subtype: 'loan', currency: 'CAD', isFeeding: false, financialAccountId: null },
+      ],
+    });
+    mockFinancialAccountFindFirst.mockResolvedValue({ id: 'fa-9734', currency: 'CAD', kind: 'checking', name: 'Current 9734' });
+
+    const res = await mapAccountsRoute(
+      makeMapReq({
+        accounts: [
+          { providerAccountId: 'pa-9734', is_feeding: true, financialAccountId: 'fa-9734' },
+          { providerAccountId: 'pa-7001', is_feeding: false, financialAccountId: null },
+        ],
+      }),
+      { params: { id: 'conn-1' } },
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data.cursorReset).toBe(false);
+    expect(json.data.addedAccounts).toBe(0);
+    expect(mockConnectionUpdate).not.toHaveBeenCalled();
+  });
+
+  test('still blocks repointing an already-feeding account on a synced connection without resetting cursor', async () => {
+    mockConnectionFindFirst.mockResolvedValue({
+      id: 'conn-1',
+      companyId: 'co-test',
+      transactionsCursor: 'cursor-dec-28',
+      accounts: [
+        { providerAccountId: 'pa-9734', subtype: 'checking', currency: 'CAD', isFeeding: true, financialAccountId: 'fa-9734' },
+      ],
+    });
+
+    const res = await mapAccountsRoute(
+      makeMapReq({
+        accounts: [{ providerAccountId: 'pa-9734', is_feeding: true, financialAccountId: 'fa-other' }],
+      }),
+      { params: { id: 'conn-1' } },
+    );
+
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.fields['pa-9734']).toMatch(/already feeding a different ledger account/i);
+    expect(mockConnectionUpdate).not.toHaveBeenCalled();
   });
 });
