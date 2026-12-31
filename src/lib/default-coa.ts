@@ -246,7 +246,7 @@ export async function getDefaultFinancialAccountGlCode(
     creditcard: ['2110', '2000'],
     payoutclearing: ['1030', '1010', '1000'],
     cash: ['1040', '1000'],
-    loan: ['2510', '2500', '2520'],
+    loan: ['2500'],
   };
   const preferredCodes = preferredCodesByKind[kind];
   const preferredAccounts = await client.chartOfAccount.findMany({
