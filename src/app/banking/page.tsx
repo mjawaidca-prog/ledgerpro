@@ -359,8 +359,9 @@ export default function BankingPage() {
   const [reminder, setReminder] = useState<{ cadence: string; dayOfMonth: number | null; dayOfWeek: number | null; accountIds: string[]; nextRunAt: string } | null>(null);
   const [reminderOpen, setReminderOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
-  const [newAcct, setNewAcct] = useState({ name: '', kind: 'checking', currency: 'CAD', institution: 'OTHER' });
+  const [newAcct, setNewAcct] = useState({ name: '', kind: 'checking', currency: 'CAD', institution: 'OTHER', glAccountCode: '' });
   const [addingAccount, setAddingAccount] = useState(false);
+  const [addAccountError, setAddAccountError] = useState<string | null>(null);
 
   // Filters
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
@@ -1971,15 +1972,20 @@ export default function BankingPage() {
 
       {/* Add account modal */}
       {addAccountOpen && (
-        <div className="fixed inset-0 z-90 bg-black/40" onClick={() => setAddAccountOpen(false)}>
-          <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-100 w-full max-w-[420px] bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-lg)] p-6" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-90 bg-black/40" onClick={() => { setAddAccountOpen(false); setAddAccountError(null); }}>
+          <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-100 w-full max-w-[440px] bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-lg)] p-6" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-base font-semibold text-[var(--text-strong)] mb-4">Add bank account</h3>
             <div className="space-y-3">
-              <div className="field"><label>Name</label><input className="input" value={newAcct.name} onChange={(e) => setNewAcct({ ...newAcct, name: e.target.value })} placeholder="RBC Business Chequing" /></div>
+              {addAccountError && (
+                <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">
+                  {addAccountError}
+                </div>
+              )}
+              <div className="field"><label>Name</label><input className="input" value={newAcct.name} onChange={(e) => { setNewAcct({ ...newAcct, name: e.target.value }); setAddAccountError(null); }} placeholder={newAcct.kind === 'loan' ? 'Jackson Loan 7001' : 'RBC Business Chequing'} /></div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="field">
                   <label>Kind</label>
-                  <select className="input" value={newAcct.kind} onChange={(e) => setNewAcct({ ...newAcct, kind: e.target.value })}>
+                  <select className="input" value={newAcct.kind} onChange={(e) => { setNewAcct({ ...newAcct, kind: e.target.value, glAccountCode: '' }); setAddAccountError(null); }}>
                     <option value="checking">Chequing</option>
                     <option value="savings">Savings</option>
                     <option value="creditcard">Credit card</option>
@@ -2000,23 +2006,57 @@ export default function BankingPage() {
                   {['OTHER', 'RBC', 'TD', 'BMO', 'SCOTIA', 'CIBC', 'DESJARDINS', 'NBC', 'TANGERINE', 'EQ'].map((i) => <option key={i} value={i}>{i === 'OTHER' ? 'Other' : i}</option>)}
                 </select>
               </div>
+              <div className="field">
+                <label>GL account (optional)</label>
+                <select className="input" value={newAcct.glAccountCode} onChange={(e) => { setNewAcct({ ...newAcct, glAccountCode: e.target.value }); setAddAccountError(null); }}>
+                  <option value="">
+                    {newAcct.kind === 'loan'
+                      ? 'Auto (2500 Loans Payable if available)'
+                      : newAcct.kind === 'creditcard'
+                      ? 'Auto (2110 Credit Card Payable if available)'
+                      : 'Auto (default bank GL account)'}
+                  </option>
+                  {chartAccounts
+                    .filter((a) => (newAcct.kind === 'loan' || newAcct.kind === 'creditcard' ? a.type === 'liability' : a.type === 'asset'))
+                    .sort((a, b) => a.code.localeCompare(b.code))
+                    .map((a) => (
+                      <option key={a.id} value={a.code}>{a.code} — {a.name}</option>
+                    ))}
+                </select>
+              </div>
               <Button
                 disabled={addingAccount || !newAcct.name.trim()}
                 onClick={async () => {
                   setAddingAccount(true);
+                  setAddAccountError(null);
                   try {
+                    const payload: Record<string, string> = {
+                      name: newAcct.name.trim(),
+                      kind: newAcct.kind,
+                      currency: newAcct.currency,
+                      institution: newAcct.institution,
+                    };
+                    if (newAcct.glAccountCode) payload.glAccountCode = newAcct.glAccountCode;
                     const res = await fetchWithTenantHeaders('/api/accounts', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ name: newAcct.name.trim(), kind: newAcct.kind, currency: newAcct.currency, institution: newAcct.institution }),
+                      body: JSON.stringify(payload),
                     });
-                    const json = await res.json();
-                    if (!res.ok) throw new Error(json.error || 'Failed');
+                    const json = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      const base = json.error || `Failed to create account (HTTP ${res.status})`;
+                      const msg = json.code ? `${base} [${json.code}]` : base;
+                      throw new Error(msg);
+                    }
                     setAddAccountOpen(false);
-                    setNewAcct({ name: '', kind: 'checking', currency: 'CAD', institution: 'OTHER' });
+                    setAddAccountError(null);
+                    setNewAcct({ name: '', kind: 'checking', currency: 'CAD', institution: 'OTHER', glAccountCode: '' });
+                    setToast({ message: `Created account ${json.data?.name ?? newAcct.name.trim()}.`, type: 'success' });
                     fetchAccounts();
                   } catch (err: any) {
-                    setToast({ message: err.message, type: 'danger' });
+                    const msg = err?.message || 'Failed to create account';
+                    setAddAccountError(msg);
+                    setToast({ message: msg, type: 'danger' });
                   } finally {
                     setAddingAccount(false);
                   }
