@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
         _count: { select: { transactions: true } },
         transactions: {
           where: { status: { in: ['toreview', 'transfer'] } },
-          select: { id: true },
+          select: { status: true },
         },
         bankFeedAccounts: {
           where: { isFeeding: true },
@@ -62,6 +62,8 @@ export async function GET(req: NextRequest) {
       const lastReconciledAt = a.reconciliations[0]?.periodEnd ?? a.lockedThrough ?? null;
       const sharedGlCount = a.glAccountCode ? sharedGlCounts[a.glAccountCode] ?? 1 : 1;
       const hasLoanSchedule = a.kind === 'loan' && a.glAccountCode ? loanGlCodes.has(a.glAccountCode) : false;
+      const pendingReviewCount = a.transactions.filter((t) => t.status === 'toreview').length;
+      const transferCount = a.transactions.filter((t) => t.status === 'transfer').length;
 
       return {
         ...a,
@@ -72,7 +74,8 @@ export async function GET(req: NextRequest) {
         lastReconciledAt,
         sharedGlCount,
         hasLoanSchedule,
-        pendingReviewCount: a.transactions.length,
+        pendingReviewCount,
+        transferCount,
       };
     });
 

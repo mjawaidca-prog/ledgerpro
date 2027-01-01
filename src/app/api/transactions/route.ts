@@ -78,21 +78,37 @@ export async function GET(req: NextRequest) {
       db.transaction.count({ where: baseScope }),
     ]);
 
-    const reviewCount = uncategorizedCount + transferCount;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const pageRows =
+      safePage !== page && total > 0
+        ? await db.transaction.findMany({
+            where,
+            skip: (safePage - 1) * limit,
+            take: limit,
+            orderBy,
+            include: {
+              account: { select: { id: true, name: true, mask: true, kind: true, displayColor: true } },
+              category: { select: { id: true, code: true, name: true } },
+              transferMatch: { select: { id: true, confirmed: true } },
+            },
+          })
+        : transactions;
 
     return NextResponse.json({
-      data: transactions,
+      data: pageRows,
       summary: {
-        toReview: reviewCount,
+        toReview: uncategorizedCount,
         uncategorized: uncategorizedCount,
         transfers: transferCount,
+        reviewIncludingTransfers: uncategorizedCount + transferCount,
         categorized: categorizedCount,
         excluded: excludedCount,
         reconciled: reconciledCount,
         unreconciled: unreconciledCount,
         all: allCount,
       },
-      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: { page: safePage, limit, total, totalPages },
     });
   } catch (error) {
     console.error('GET /api/transactions error:', error);
