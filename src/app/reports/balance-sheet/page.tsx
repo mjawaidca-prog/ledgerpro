@@ -8,7 +8,7 @@ import { moneySigned } from '@/lib/money';
 import { format } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
-import { parseLocalDate } from '@/lib/reporting';
+import { parseLocalDate } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 import { exportBalanceSheet } from '@/lib/export';
@@ -93,13 +93,25 @@ export default function BalanceSheetPage() {
   const [error, setError] = useState<string | null>(null);
   const periodDd = useDropdown(); const compareDd = useDropdown(); const exportDd = useDropdown();
 
+  const hadInitialUrlDate = useRef(false);
   useEffect(() => {
     const urlAsOf = readReportDateParam('asOf');
-    if (urlAsOf) { setAsOf(urlAsOf); setPreset('custom'); }
+    if (urlAsOf) {
+      hadInitialUrlDate.current = true;
+      setAsOf(urlAsOf);
+      setPreset('custom');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => { syncReportDateParams({ asOf }); }, [asOf]);
-  useEffect(() => { if (fy.loaded && fy.fiscalYearEnd && !readReportDateParam('asOf')) { setAsOf(fy.fiscalYearEnd); setPreset('fy_end'); } }, [fy.loaded, fy.fiscalYearEnd]);
+  useEffect(() => {
+    if (fy.loaded || hadInitialUrlDate.current) syncReportDateParams({ asOf });
+  }, [asOf, fy.loaded]);
+  useEffect(() => {
+    if (fy.loaded && fy.fiscalYearEnd && !hadInitialUrlDate.current) {
+      setAsOf(fy.fiscalYearEnd);
+      setPreset('fy_end');
+    }
+  }, [fy.loaded, fy.fiscalYearEnd]);
 
   const fetchData = useCallback(async () => {
     setLoading(true); setError(null);

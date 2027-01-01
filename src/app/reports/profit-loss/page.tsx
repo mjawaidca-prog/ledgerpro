@@ -9,7 +9,7 @@ import { format, startOfMonth, subMonths, endOfMonth, startOfQuarter } from 'dat
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { exportPandL } from '@/lib/export';
-import { parseLocalDate } from '@/lib/reporting';
+import { parseLocalDate } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 
@@ -127,18 +127,24 @@ export default function ProfitLossPage() {
   const compareDd = useDropdown();
   const exportDd = useDropdown();
 
+  const hadInitialUrlDate = useRef(false);
   // Init from URL (?start=&end=) so shared links/reloads keep the range.
   useEffect(() => {
     const s = readReportDateParam('start');
     const e = readReportDateParam('end');
-    if (s && e) { setStartDate(s); setEndDate(e); setCustomStart(s); setCustomEnd(e); setPreset('custom'); }
+    if (s && e) {
+      hadInitialUrlDate.current = true;
+      setStartDate(s); setEndDate(e); setCustomStart(s); setCustomEnd(e); setPreset('custom');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => { syncReportDateParams({ start: startDate, end: endDate }); }, [startDate, endDate]);
+  useEffect(() => {
+    if (fy.loaded || hadInitialUrlDate.current) syncReportDateParams({ start: startDate, end: endDate });
+  }, [startDate, endDate, fy.loaded]);
 
   // Init from fiscal year
   useEffect(() => {
-    if (fy.loaded && preset === 'ytd') {
+    if (fy.loaded && preset === 'ytd' && !hadInitialUrlDate.current) {
       setStartDate(fy.fiscalYearStart || `${now.getFullYear()}-01-01`);
       setEndDate(fy.fiscalYearEnd || today);
     }

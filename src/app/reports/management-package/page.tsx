@@ -11,7 +11,7 @@ import { format, startOfMonth, subMonths, endOfMonth, startOfQuarter } from 'dat
 import { Printer, Loader2, Download, ArrowRight, Calendar } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod, parseLocalDate } from '@/lib/reporting';
+import { formatReportPeriod, parseLocalDate } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 

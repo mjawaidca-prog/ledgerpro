@@ -11,7 +11,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, FileText, 
 import { exportGL } from '@/lib/export';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod, parseLocalDate, generalLedgerTitle } from '@/lib/reporting';
+import { formatReportPeriod, parseLocalDate, generalLedgerTitle } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { syncReportDateParams, sanitizeReportDate } from '@/lib/report-date';
 

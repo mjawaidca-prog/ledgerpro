@@ -8,7 +8,7 @@ import { money } from '@/lib/money';
 import { format, endOfMonth, subMonths } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
-import { parseLocalDate, formatReportPeriod } from '@/lib/reporting';
+import { parseLocalDate, formatReportPeriod } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 import { exportTrialBalance, exportCaseWareTrialBalance, exportTbGifiTrialBalance } from '@/lib/export';
@@ -91,13 +91,26 @@ export default function TrialBalancePage() {
   const [checkingGifi, setCheckingGifi] = useState(false);
   const periodDd = useDropdown(); const compareDd = useDropdown(); const exportDd = useDropdown();
 
+  const hadInitialUrlDate = useRef(false);
   useEffect(() => {
     const urlAsOf = readReportDateParam('asOf');
-    if (urlAsOf) { setAsOf(urlAsOf); setCustomDate(urlAsOf); setPreset('custom'); }
+    if (urlAsOf) {
+      hadInitialUrlDate.current = true;
+      setAsOf(urlAsOf);
+      setCustomDate(urlAsOf);
+      setPreset('custom');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => { syncReportDateParams({ asOf }); }, [asOf]);
-  useEffect(() => { if (fy.loaded && fy.fiscalYearEnd && !readReportDateParam('asOf')) { setAsOf(fy.fiscalYearEnd); setPreset('fy_end'); } }, [fy.loaded, fy.fiscalYearEnd]);
+  useEffect(() => {
+    if (fy.loaded || hadInitialUrlDate.current) syncReportDateParams({ asOf });
+  }, [asOf, fy.loaded]);
+  useEffect(() => {
+    if (fy.loaded && fy.fiscalYearEnd && !hadInitialUrlDate.current) {
+      setAsOf(fy.fiscalYearEnd);
+      setPreset('fy_end');
+    }
+  }, [fy.loaded, fy.fiscalYearEnd]);
 
   function applyPreset(key: PresetKey) {
     setPreset(key); periodDd.setOpen(false);
