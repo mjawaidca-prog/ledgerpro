@@ -187,7 +187,13 @@ describe('Tax-4: Tax Setup banner alignment, smart defaults, bank rules tax gate
 
   describe('4. Manual journal tax control gate rejects blank taxCode or taxableBase', () => {
     it('returns an error when posting directly to 2300 or 2310 without taxDetail', () => {
-      const taxAccounts = { output: '2300', recoverable: '2310' };
+      const taxAccounts = {
+        output: '2300',
+        recoverable: '2310',
+        pstPayable: '2330',
+        qstOutput: '2340',
+        qstRecoverable: '2350',
+      };
       const blocked = validateManualJournalTaxControlLines(
         [
           { glAccountCode: '1010', debit: 105, credit: 0 },
@@ -197,8 +203,10 @@ describe('Tax-4: Tax Setup banner alignment, smart defaults, bank rules tax gate
         taxAccounts,
       );
       expect(blocked.ok).toBe(false);
-      expect(blocked.missingAccounts).toEqual(['2300']);
-      expect(blocked.message).toMatch(/2300/);
+      if (!blocked.ok) {
+        expect(blocked.missingAccounts).toEqual(['2300']);
+        expect(blocked.message).toMatch(/2300/);
+      }
 
       const allowed = validateManualJournalTaxControlLines(
         [
@@ -209,7 +217,6 @@ describe('Tax-4: Tax Setup banner alignment, smart defaults, bank rules tax gate
         taxAccounts,
       );
       expect(allowed.ok).toBe(true);
-      expect(allowed.missingAccounts ?? []).toEqual([]);
     });
   });
 });
