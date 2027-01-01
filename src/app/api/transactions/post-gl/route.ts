@@ -3,6 +3,8 @@ import { safeErrorResponse } from '@/lib/api/safe-error';
 import { db } from '@/lib/db';
 import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 import { postTransactionToLedger } from '@/lib/journal';
+import { postBankRow } from '@/lib/banking/posting';
+import { buildBankingTaxStamp } from '@/lib/banking/tax-presets';
 import { resolveRate } from '@/lib/fx/rate';
 import { assertReviewedBankTaxAdapter, type LegacyBankTaxInput } from '@/lib/tax/bank-adapter';
 import { assertNoFiledLock } from '@/lib/tax/filed-lock';
@@ -56,6 +58,47 @@ export async function POST(req: NextRequest) {
       }
 
       const glCode = tx.account?.glAccountCode;
+      const existingSplits = Array.isArray(tx.splits) && tx.splits.length > 0
+        ? (tx.splits as any[])
+        : null;
+      const derivedTaxSplits = !existingSplits && tx.taxCode
+        ? buildBankingTaxStamp({
+            taxCode: tx.taxCode,
+            categoryCode: tx.category.code,
+            amount: Number(tx.amount),
+          }).splits
+        : null;
+      const effectiveSplits = existingSplits ?? derivedTaxSplits;
+
+      // Tax-tagged / split rows go through postBankRow so GST/HST/ITC lines
+      // post to the resolved tax accounts (2300/2310) instead of collapsing into 2 lines.
+      if (effectiveSplits && effectiveSplits.length > 0) {
+        try {
+          await postBankRow({
+            row: {
+              id: tx.id,
+              companyId: tx.companyId,
+              financialAccountId: tx.financialAccountId,
+              date: tx.date,
+              description: tx.description,
+              amount: Number(tx.amount),
+              currency: tx.currency || tx.account?.currency || homeCurrency,
+              fxRate: tx.fxRate,
+              amountHome: tx.amountHome,
+              splits: effectiveSplits as any,
+              categoryId: tx.categoryId,
+              account: tx.account,
+              category: tx.category,
+            },
+            companyId,
+            homeCurrency,
+          });
+          posted.push(tx.id);
+        } catch (txError: any) {
+          failed.push({ id: tx.id, error: txError?.message || 'Failed to post' });
+        }
+        continue;
+      }
 
       // FX: rows in a foreign-currency account need the rate for THEIR OWN
       // date (never the import date), frozen per row at posting.
@@ -73,12 +116,6 @@ export async function POST(req: NextRequest) {
       }
 
       try {
-        // Filed-period hard lock: this legacy batch path posts directly
-        // via postTransactionToLedger (bypassing postBankRow), so guard
-        // here. That posting produces exactly two lines — bank + the
-        // row's category — so the lock triggers when either lands on a
-        // resolved tax account. (Split tax specs are not posted by this
-        // path; split rows post through postBankRow, which is guarded.)
         await assertNoFiledLock({
           companyId: companyId!,
           date: tx.date,

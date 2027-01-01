@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany, closedPeriodGuard, auditLog } from '@/lib/api-helpers';
 import { voidJournalEntry } from '@/lib/journal';
+import { buildBankingTaxStamp } from '@/lib/banking/tax-presets';
+import { Prisma } from '@prisma/client';
 export const dynamic = 'force-dynamic';
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -10,7 +12,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     if (error) return error;
 
     const body = await req.json();
-    const { categoryId, status, matchRef } = body;
+    const { categoryId, status, matchRef, taxCode } = body;
 
     const existing = await db.transaction.findUnique({ where: { id: params.id, companyId } });
     if (!existing) return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
@@ -22,7 +24,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     // Once posted to the GL, the category can only change via the reclassify
     // action (/api/reconciliation/[id]) which voids and reposts the journal
     // entry — editing categoryId here would leave the ledger out of sync.
-    if (existing.status === 'reconciled' && categoryId !== undefined) {
+    if (existing.status === 'reconciled' && (categoryId !== undefined || taxCode !== undefined)) {
       return NextResponse.json(
         { error: 'This transaction is already posted. Use reclassify to change its category.' },
         { status: 409 }
@@ -33,6 +35,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     if (guardError) return guardError;
 
     const updateData: any = {};
+    let resolvedCategoryCode: string | null = null;
     if (categoryId !== undefined) {
       const category = await db.chartOfAccount.findFirst({
         where: {
@@ -50,6 +53,23 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
       updateData.categoryId = category.id;
       updateData.status = 'categorized';
+      resolvedCategoryCode = category.code;
+    }
+    if (taxCode !== undefined) {
+      const codeForTax = resolvedCategoryCode ?? (
+        existing.categoryId
+          ? (await db.chartOfAccount.findFirst({ where: { id: existing.categoryId, companyId }, select: { code: true } }))?.code ?? ''
+          : ''
+      );
+      const stamp = buildBankingTaxStamp({
+        taxCode: typeof taxCode === 'string' ? taxCode : null,
+        categoryCode: codeForTax,
+        amount: Number(existing.amount),
+      });
+      updateData.taxCode = stamp.taxCode;
+      updateData.taxRate = stamp.taxRate;
+      updateData.taxAmount = stamp.taxAmount;
+      updateData.splits = stamp.splits ? (stamp.splits as any) : Prisma.DbNull;
     }
     if (status) updateData.status = status;
     if (matchRef !== undefined) updateData.matchRef = matchRef;
