@@ -194,6 +194,28 @@ export default function GstHstReturnPage() {
             <span className="flex items-center gap-2"><AlertTriangle size={16} /> This period overlaps a filed period ({data.overlappingFiled.map((o: any) => `${o.periodStart} – ${o.periodEnd}`).join(', ')}). Avoid editing postings in a filed period.</span>
           </Alert>
         )}
+        {!data?.registration && data && (
+          <Alert variant="danger" className="mb-4">
+            <span className="flex items-start gap-2">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span>
+                <strong>Tax Setup incomplete — GST/HST registration (RT number) is missing.</strong> Do <strong>not</strong> file a nil return until you configure your BN/RT number and tax codes in{' '}
+                <a href="/settings/tax" className="underline font-semibold">Settings → Tax Setup</a>.
+              </span>
+            </span>
+          </Alert>
+        )}
+        {data && (lines['101'] ?? 0) > 0 && (lines['103'] ?? 0) === 0 && (lines['106'] ?? 0) === 0 && (lines['105'] ?? 0) === 0 && (
+          <Alert variant="warning" className="mb-4">
+            <span className="flex items-start gap-2">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span>
+                <strong>Verify before filing — potential uncoded tax.</strong> Line 101 shows <strong>{money(lines['101'] ?? 0)}</strong> in sales, but GST/HST collected (Line 103/105) and ITCs (Line 106) are both <strong>$0.00</strong>. Check your bank/transaction tax codes and{' '}
+                <a href="/settings/tax" className="underline font-semibold">Tax Setup</a> before filing as a nil return.
+              </span>
+            </span>
+          </Alert>
+        )}
         {data?.notes?.map((n: string) => <Alert key={n} variant="info" className="mb-2">{n}</Alert>)}
 
         <Card className="mb-4">
@@ -420,7 +442,11 @@ export default function GstHstReturnPage() {
               <p className="text-sm mb-3">
                 {worksheet.netfile.outcome === 'refund' && <>Result: a <strong>refund</strong> on line 114.</>}
                 {worksheet.netfile.outcome === 'payment' && <>Result: a <strong>payment owing</strong> on line 115.</>}
-                {worksheet.netfile.outcome === 'nil' && <>Result: a <strong>nil return</strong> — nothing to refund or pay.</>}
+                {worksheet.netfile.outcome === 'nil' && (
+                  !data?.registration || ((lines['101'] ?? 0) > 0 && (lines['103'] ?? 0) === 0 && (lines['106'] ?? 0) === 0 && (lines['105'] ?? 0) === 0)
+                    ? <>Result: <strong className="text-[var(--warning,#d97706)]">$0.00 net — do NOT file as nil yet.</strong> Verify GST/HST registration and tax codes first.</>
+                    : <>Result: a <strong>nil return</strong> — nothing to refund or pay.</>
+                )}
                 {' '}The full audit trail — every line&apos;s composition, continuity and reconciliation results — is in the audit package:
               </p>
               <div className="flex flex-wrap items-center gap-3">

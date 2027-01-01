@@ -66,7 +66,23 @@ export default function JournalListPage() {
   }
 
   async function deleteAllEntries() {
-    if (!window.confirm('ADMIN ONLY — permanently delete ALL journal entries?\n\nLedgerPro\'s normal correction path is to VOID an entry, which keeps a full audit trail. Bulk delete removes the trail entirely, reverses ALL balances, and cannot be undone. Only company owners and admins can do this.')) return;
+    const dates = entries.map((e) => String(e.entryDate).slice(0, 10)).sort();
+    const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
+      ? `${dates[0]} to ${dates[dates.length - 1]}`
+      : dates[0] || 'n/a';
+    const totalDebits = entries.reduce(
+      (sum, e) => sum + e.lines.reduce((s, l) => s + Number(l.debit || 0), 0),
+      0,
+    );
+    const typed = window.prompt(
+      `ADMIN ONLY — permanently delete ALL journal entries?\n\n` +
+      `Visible entries: ${entries.length}\n` +
+      `Date range: ${dateRange}\n` +
+      `Total debits (visible): $${totalDebits.toFixed(2)}\n\n` +
+      `Prefer VOID to preserve the audit trail. Bulk delete removes the trail entirely, reverses ALL balances, and cannot be undone.\n\n` +
+      `Type DELETE ALL to confirm:`,
+    );
+    if (typed !== 'DELETE ALL') return;
     try {
       const res = await fetch('/api/journal?all=true', { method: 'DELETE' });
       const json = await res.json();
