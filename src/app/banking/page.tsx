@@ -731,6 +731,7 @@ export default function BankingPage() {
   const [separateGlModal, setSeparateGlModal] = useState<{
     loading: boolean;
     busy: boolean;
+    confirmed: boolean;
     accountId: string;
     accountName: string;
     currentGlCode: string;
@@ -748,6 +749,7 @@ export default function BankingPage() {
     setSeparateGlModal({
       loading: true,
       busy: false,
+      confirmed: false,
       accountId: acct.id,
       accountName: acct.name,
       currentGlCode: acct.glAccountCode || '',
@@ -768,6 +770,7 @@ export default function BankingPage() {
       setSeparateGlModal({
         loading: false,
         busy: false,
+        confirmed: false,
         accountId: d.accountId,
         accountName: d.accountName,
         currentGlCode: d.currentGlCode,
@@ -786,7 +789,7 @@ export default function BankingPage() {
   }
 
   async function confirmSeparateGl() {
-    if (!separateGlModal || separateGlModal.loading || separateGlModal.busy) return;
+    if (!separateGlModal || separateGlModal.loading || separateGlModal.busy || !separateGlModal.confirmed) return;
     setSeparateGlModal((prev) => prev ? { ...prev, busy: true, error: null } : null);
     try {
       const res = await fetchWithTenantHeaders(`/api/accounts/${separateGlModal.accountId}/assign-dedicated-gl`, {
@@ -1796,8 +1799,13 @@ export default function BankingPage() {
                 )}>
                   {moneySigned(acct.bookBalance ?? acct.currentBalance)}
                 </div>
-                <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-faint)]">
-                  Book (GL{acct.glAccountCode ? ` ${acct.glAccountCode}` : ''})
+                <div className={cn(
+                  'font-mono text-[10px] uppercase tracking-[0.06em]',
+                  acct.sharedGlCount && acct.sharedGlCount > 1 ? 'text-amber-700 dark:text-amber-300 font-semibold' : 'text-[var(--text-faint)]',
+                )}>
+                  {acct.sharedGlCount && acct.sharedGlCount > 1
+                    ? `Shared GL ${acct.glAccountCode} (×${acct.sharedGlCount} accts)`
+                    : `Book (GL${acct.glAccountCode ? ` ${acct.glAccountCode}` : ''})`}
                 </div>
                 {acct.currency && acct.currency !== homeCurrency && (
                   <div className="font-mono text-[10.5px] text-[var(--text-faint)]">{acct.currency} · fx</div>
@@ -2790,9 +2798,21 @@ export default function BankingPage() {
                     onChange={(e) => setSeparateGlModal((prev) => prev ? { ...prev, proposedGlName: e.target.value } : null)}
                   />
                 </div>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Safe &amp; non-destructive: historical posted journal entries remain untouched on GL {separateGlModal.currentGlCode}. Future postings and reconciliations for {separateGlModal.accountName} will use GL {separateGlModal.proposedGlCode}.
-                </p>
+                <label
+                  htmlFor="separate-gl-confirm-checkbox"
+                  className="flex items-start gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs text-[var(--text)] cursor-pointer select-none"
+                >
+                  <input
+                    id="separate-gl-confirm-checkbox"
+                    type="checkbox"
+                    checked={separateGlModal.confirmed}
+                    onChange={(e) => setSeparateGlModal((prev) => prev ? { ...prev, confirmed: e.target.checked } : null)}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <span>
+                    I confirm: <strong>{separateGlModal.historicalPostedCount}</strong> historical posted row{separateGlModal.historicalPostedCount === 1 ? '' : 's'} remain untouched on GL <strong>{separateGlModal.currentGlCode}</strong>, only future postings &amp; reconciliations for <strong>{separateGlModal.accountName}</strong> will use GL <strong>{separateGlModal.proposedGlCode}</strong>, and this action is recorded in the Audit Log.
+                  </span>
+                </label>
                 {separateGlModal.error && (
                   <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">
                     {separateGlModal.error}
@@ -2811,9 +2831,9 @@ export default function BankingPage() {
               </button>
               <button
                 type="button"
-                disabled={separateGlModal.loading || separateGlModal.busy || !separateGlModal.proposedGlCode}
+                disabled={separateGlModal.loading || separateGlModal.busy || !separateGlModal.proposedGlCode || !separateGlModal.confirmed}
                 onClick={confirmSeparateGl}
-                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45"
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {separateGlModal.busy ? 'Assigning…' : `Create & link GL ${separateGlModal.proposedGlCode || ''}`}
               </button>

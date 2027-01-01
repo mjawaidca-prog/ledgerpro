@@ -34,7 +34,7 @@ interface DashboardData {
   cashFlow: { month: string; income: number; expenses: number }[];
   topExpenses: { category: string; amount: number; pct: number }[];
   invoicesAttention: { id: string; customer: string; total: number; dueDate: string; status: 'pending' | 'overdue'; daysOverdue: number }[];
-  bankAccounts: { id: string; name: string; balance: number; kind: string; mask: string; syncStatus: string; unreconciledCount: number }[];
+  bankAccounts: { id: string; name: string; balance: number; kind: string; mask: string; glAccountCode?: string | null; sharedGlCount?: number; syncStatus: string; unreconciledCount: number }[];
   recentActivity: { id: string; sourceType: string; sourceId: string | null; description: string; amount: number; date: string; createdAt: string }[];
   unpostedSummary?: { count: number; inflow: number; outflow: number };
   period?: {
@@ -553,17 +553,34 @@ export default function DashboardPage() {
                           <Icon size={18} style={{ color: accentColor }} />
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="text-sm font-semibold text-[var(--text-strong)] group-hover:text-[#1f6feb] transition-colors">
-                            {acct.name}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-[var(--text-strong)] group-hover:text-[#1f6feb] transition-colors">
+                              {acct.name}
+                            </span>
+                            {acct.sharedGlCount && acct.sharedGlCount > 1 && (
+                              <Badge variant="overdue">
+                                Shared GL {acct.glAccountCode} (×{acct.sharedGlCount})
+                              </Badge>
+                            )}
                           </div>
                           <div className="text-[11px] text-[var(--text-faint)]">
                             {acct.kind} {acct.mask ? `••${acct.mask}` : ''}
+                            {acct.glAccountCode ? ` · GL ${acct.glAccountCode}` : ''}
+                            {acct.sharedGlCount && acct.sharedGlCount > 1 ? ' · Separate in Banking' : ''}
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className={cn('font-mono text-sm font-bold tabular-nums', acct.balance >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]')}>
+                          <div
+                            className={cn('font-mono text-sm font-bold tabular-nums', acct.balance >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]')}
+                            title={acct.sharedGlCount && acct.sharedGlCount > 1 ? `Shared GL ${acct.glAccountCode} balance across ${acct.sharedGlCount} accounts (counted once in Total Cash)` : undefined}
+                          >
                             {money(acct.balance)}
                           </div>
+                          {acct.sharedGlCount && acct.sharedGlCount > 1 && (
+                            <div className="text-[10px] font-mono text-amber-700 dark:text-amber-300">
+                              Shared GL (not duplicated in Cash)
+                            </div>
+                          )}
                           <div className="flex items-center gap-1.5 justify-end mt-0.5">
                             {acct.unreconciledCount > 0 ? (
                               <Badge variant="pending">{acct.unreconciledCount} to reconcile</Badge>
