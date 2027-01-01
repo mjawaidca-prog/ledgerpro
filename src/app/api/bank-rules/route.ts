@@ -37,10 +37,11 @@ export async function POST(req: NextRequest) {
     }
 
     const rawCategoryCode = typeof body.setCategoryCode === 'string' ? body.setCategoryCode.trim() : '';
+    let categoryType: string | null = null;
     if (rawCategoryCode) {
       const validCat = await db.chartOfAccount.findFirst({
         where: { companyId, code: rawCategoryCode, active: true },
-        select: { id: true, code: true },
+        select: { id: true, code: true, type: true },
       });
       if (!validCat) {
         return NextResponse.json(
@@ -48,9 +49,21 @@ export async function POST(req: NextRequest) {
           { status: 400 },
         );
       }
+      categoryType = String(validCat.type || '').toLowerCase();
     }
 
     const rawTaxCode = typeof body.setTaxCode === 'string' ? body.setTaxCode.trim() : '';
+    const isOperatingCategory = categoryType === 'income' || categoryType === 'expense';
+    if (isOperatingCategory && !rawTaxCode) {
+      return NextResponse.json(
+        {
+          error: 'A Tax Code is required for operating income/expense rules (choose GST/HST, Exempt, Zero-rated, Out of scope, or No tax).',
+          code: 'RULE_TAX_CODE_REQUIRED',
+        },
+        { status: 400 },
+      );
+    }
+
     const taxPreset = getBankingTaxPreset(rawTaxCode);
     const resolvedTaxRate = body.setTaxRate != null
       ? Number(body.setTaxRate)

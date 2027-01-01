@@ -6,7 +6,12 @@ import { AppShell } from '@/components/shell/AppShell';
 import { ArrowLeft, Loader2, Plus, Trash2, ChevronUp, ChevronDown, Play } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { fetchWithTenantHeaders } from '@/lib/tenant-client';
-import { BANKING_TAX_PRESETS, getBankingTaxPreset } from '@/lib/banking/tax-presets';
+import {
+  assessTaxSetupFromApiPayload,
+  BANKING_TAX_PRESETS,
+  getBankingTaxPreset,
+  suggestDefaultTaxCode,
+} from '@/lib/banking/tax-presets';
 import { filterCategorizableAccounts, groupCategorizableAccounts } from '@/lib/banking/categorizable-accounts';
 
 interface BankRule {
@@ -66,13 +71,19 @@ export default function RulesPage() {
   const [rules, setRules] = useState<BankRule[] | null>(null);
   const [chartAccounts, setChartAccounts] = useState<ChartAcct[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAcct[]>([]);
+  const [taxContext, setTaxContext] = useState<{ province: string | null; hasActiveRegistration: boolean }>({
+    province: null,
+    hasActiveRegistration: false,
+  });
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [formTaxHint, setFormTaxHint] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<ReplayPreview | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
+  const [updatingRuleTaxId, setUpdatingRuleTaxId] = useState<string | null>(null);
 
   const load = useCallback(() => {
     fetchWithTenantHeaders('/api/bank-rules')
@@ -91,6 +102,18 @@ export default function RulesPage() {
       .then((r) => r.json())
       .then((json) => setBankAccounts(Array.isArray(json.data) ? json.data : []))
       .catch(() => {});
+    Promise.all([
+      fetchWithTenantHeaders('/api/tax/setup').then((r) => r.json()).catch(() => ({})),
+      fetchWithTenantHeaders('/api/companies').then((r) => r.json()).catch(() => ({})),
+    ]).then(([taxJson, compJson]) => {
+      const companies = Array.isArray(compJson?.data) ? compJson.data : [];
+      const activeComp = companies.find((c: any) => c.id === compJson?.activeCompanyId) || companies[0];
+      const assessed = assessTaxSetupFromApiPayload(taxJson?.data, activeComp);
+      setTaxContext({
+        province: assessed.province,
+        hasActiveRegistration: assessed.hasActiveRegistration,
+      });
+    });
   }, [load]);
 
   const categorizableAccounts = useMemo(
@@ -105,6 +128,11 @@ export default function RulesPage() {
     () => groupCategorizableAccounts(categorizableAccounts),
     [categorizableAccounts],
   );
+  const coaByCode = useMemo(() => {
+    const m = new Map<string, ChartAcct>();
+    for (const c of chartAccounts) m.set(c.code, c);
+    return m;
+  }, [chartAccounts]);
   const coaNameByCode = useMemo(() => {
     const m = new Map<string, string>();
     for (const c of chartAccounts) m.set(c.code, `${c.code} — ${c.name}`);
@@ -119,7 +147,28 @@ export default function RulesPage() {
   const cancelForm = () => {
     setShowForm(false);
     setForm(EMPTY_FORM);
+    setFormTaxHint(null);
     setError(null);
+  };
+
+  const handleCategoryChange = (categoryCode: string) => {
+    const coa = categoryCode ? coaByCode.get(categoryCode) : null;
+    if (!coa) {
+      setForm((prev) => ({ ...prev, categoryCode, taxCode: '' }));
+      setFormTaxHint(null);
+      return;
+    }
+    const suggested = suggestDefaultTaxCode({
+      companyProvince: taxContext.province,
+      hasActiveRegistration: taxContext.hasActiveRegistration,
+      accountCode: coa.code,
+      accountName: coa.name,
+      accountType: coa.type,
+      detailType: coa.detailType ?? null,
+      description: form.value || form.name,
+    });
+    setForm((prev) => ({ ...prev, categoryCode, taxCode: suggested.taxCode }));
+    setFormTaxHint(suggested.reason);
   };
 
   const save = async () => {
@@ -127,8 +176,14 @@ export default function RulesPage() {
       setError('Rule name and match text are required.');
       return;
     }
-    if (form.categoryCode && !chartAccounts.some((c) => c.code === form.categoryCode)) {
+    const selectedCoa = form.categoryCode ? coaByCode.get(form.categoryCode) : null;
+    if (form.categoryCode && !selectedCoa) {
       setError('Select a valid category from your Chart of Accounts.');
+      return;
+    }
+    const isOperating = selectedCoa && (selectedCoa.type === 'income' || selectedCoa.type === 'expense');
+    if (isOperating && !form.taxCode) {
+      setError('Select a Tax Code for operating income/expense rules (choose GST/HST, Exempt, Zero-rated, Out of scope, or No tax).');
       return;
     }
     setSaving(true);
@@ -155,6 +210,7 @@ export default function RulesPage() {
       if (!res.ok) throw new Error(json?.error || 'Failed to save rule');
       setShowForm(false);
       setForm(EMPTY_FORM);
+      setFormTaxHint(null);
       setNotice('Rule saved. Use "Preview & apply" to test it against existing To Review rows.');
       load();
     } catch (e: any) {
@@ -212,12 +268,42 @@ export default function RulesPage() {
   };
 
   const toggleAutoPost = async (rule: BankRule) => {
-    await fetchWithTenantHeaders(`/api/bank-rules/${rule.id}`, {
+    setError(null);
+    const res = await fetchWithTenantHeaders(`/api/bank-rules/${rule.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ autoPost: !rule.autoPost }),
     });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      setError(json?.error || 'Failed to update auto-post setting.');
+      return;
+    }
     load();
+  };
+
+  const updateRuleTaxCode = async (rule: BankRule, taxCode: string) => {
+    setUpdatingRuleTaxId(rule.id);
+    setError(null);
+    try {
+      const preset = getBankingTaxPreset(taxCode);
+      const res = await fetchWithTenantHeaders(`/api/bank-rules/${rule.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setTaxCode: taxCode || null,
+          setTaxRate: preset && preset.code ? preset.ratePct : null,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to update rule tax code.');
+      setNotice(`Updated tax code on "${rule.name}" to ${preset?.shortLabel || taxCode || 'Unset'}.`);
+      load();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to update rule tax code.');
+    } finally {
+      setUpdatingRuleTaxId(null);
+    }
   };
 
   const remove = async (id: string) => {
@@ -248,7 +334,36 @@ export default function RulesPage() {
   };
 
   const [bulkDisableModal, setBulkDisableModal] = useState<{ open: boolean; busy: boolean }>({ open: false, busy: false });
+  const [bulkTaxModal, setBulkTaxModal] = useState<{ open: boolean; busy: boolean }>({ open: false, busy: false });
   const autoPostRules = useMemo(() => (rules ?? []).filter((r) => r.autoPost), [rules]);
+
+  const blankTaxOperatingRules = useMemo(() => {
+    return (rules ?? [])
+      .filter((r) => {
+        if (!r.setCategoryCode || (r.setTaxCode && r.setTaxCode.trim())) return false;
+        const coa = coaByCode.get(r.setCategoryCode);
+        const type = String(coa?.type || '').toLowerCase();
+        return type === 'income' || type === 'expense';
+      })
+      .map((rule) => {
+        const coa = rule.setCategoryCode ? coaByCode.get(rule.setCategoryCode) : undefined;
+        const suggested = suggestDefaultTaxCode({
+          companyProvince: taxContext.province,
+          hasActiveRegistration: taxContext.hasActiveRegistration,
+          accountCode: coa?.code ?? rule.setCategoryCode,
+          accountName: coa?.name ?? null,
+          accountType: coa?.type ?? null,
+          detailType: coa?.detailType ?? null,
+          description: rule.value || rule.name,
+        });
+        return { rule, coa, suggested };
+      });
+  }, [rules, coaByCode, taxContext]);
+
+  const blankTaxAutoPostCount = useMemo(
+    () => blankTaxOperatingRules.filter((item) => item.rule.autoPost).length,
+    [blankTaxOperatingRules],
+  );
 
   const confirmDisableAllAutoPost = async () => {
     if (autoPostRules.length === 0) {
@@ -273,6 +388,36 @@ export default function RulesPage() {
     } catch (e: any) {
       setError(e?.message || 'Failed to update rules.');
       setBulkDisableModal({ open: true, busy: false });
+    }
+  };
+
+  const confirmAssignDefaultTaxCodes = async () => {
+    if (blankTaxOperatingRules.length === 0) {
+      setBulkTaxModal({ open: false, busy: false });
+      return;
+    }
+    setBulkTaxModal({ open: true, busy: true });
+    setError(null);
+    try {
+      await Promise.all(
+        blankTaxOperatingRules.map(({ rule, suggested }) => {
+          const preset = getBankingTaxPreset(suggested.taxCode);
+          return fetchWithTenantHeaders(`/api/bank-rules/${rule.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              setTaxCode: suggested.taxCode,
+              setTaxRate: preset && preset.code ? preset.ratePct : null,
+            }),
+          });
+        }),
+      );
+      setNotice(`Assigned default tax codes to ${blankTaxOperatingRules.length} rule(s). Historical posted entries are untouched.`);
+      setBulkTaxModal({ open: false, busy: false });
+      load();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to assign default tax codes.');
+      setBulkTaxModal({ open: true, busy: false });
     }
   };
 
@@ -305,6 +450,80 @@ export default function RulesPage() {
           <Plus size={15} /> New rule
         </button>
       </div>
+
+      {blankTaxOperatingRules.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3" role="status">
+          <div className="text-[13px] text-[var(--text-strong)]">
+            <strong>Missing Tax Code on {blankTaxOperatingRules.length} operating rule{blankTaxOperatingRules.length !== 1 ? 's' : ''}:</strong>{' '}
+            {blankTaxAutoPostCount > 0
+              ? `${blankTaxAutoPostCount} of them have auto-post ON (blocked from silently auto-posting without a tax code). `
+              : ''}
+            Assign GST/HST, Exempt, Zero-rated, Out of scope, or No tax so tax splits are never skipped.
+          </div>
+          <button
+            type="button"
+            onClick={() => setBulkTaxModal({ open: true, busy: false })}
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-amber-600/40 bg-[var(--surface)] text-amber-800 dark:text-amber-200 hover:bg-amber-500/15 transition-colors whitespace-nowrap"
+          >
+            Review &amp; assign default tax ({blankTaxOperatingRules.length})
+          </button>
+        </div>
+      )}
+
+      {bulkTaxModal.open && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-tax-modal-title"
+          onClick={() => !bulkTaxModal.busy && setBulkTaxModal({ open: false, busy: false })}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-xl w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="assign-tax-modal-title" className="text-base font-semibold text-[var(--text-strong)]">
+              Assign default tax codes to {blankTaxOperatingRules.length} rule{blankTaxOperatingRules.length !== 1 ? 's' : ''}?
+            </h3>
+            <p className="text-sm text-[var(--text-muted)]">
+              Suggested defaults are derived from your company&rsquo;s Tax Setup ({taxContext.province || 'Federal'}) and each rule&rsquo;s category. Historical posted journal entries are untouched. You can override any individual rule&rsquo;s tax code inline at any time.
+            </p>
+            <div className="max-h-56 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)] divide-y divide-[var(--border)] text-xs">
+              {blankTaxOperatingRules.map(({ rule, suggested }) => (
+                <div key={rule.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--text-strong)] truncate">{rule.name}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      {rule.setCategoryCode ? (coaNameByCode.get(rule.setCategoryCode) ?? rule.setCategoryCode) : '—'}
+                    </div>
+                  </div>
+                  <span className="font-mono font-semibold text-[var(--primary)] shrink-0">
+                    {getBankingTaxPreset(suggested.taxCode)?.shortLabel ?? suggested.taxCode}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={bulkTaxModal.busy}
+                onClick={() => setBulkTaxModal({ open: false, busy: false })}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkTaxModal.busy}
+                onClick={confirmAssignDefaultTaxCodes}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45"
+              >
+                {bulkTaxModal.busy ? 'Assigning…' : `Assign defaults (${blankTaxOperatingRules.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {autoPostRules.length > 0 && (
         <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3" role="status">
@@ -405,7 +624,7 @@ export default function RulesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="field">
               <label>Category (Chart of Accounts)</label>
-              <select className="input" value={form.categoryCode} onChange={(e) => setForm({ ...form, categoryCode: e.target.value })}>
+              <select className="input" value={form.categoryCode} onChange={(e) => handleCategoryChange(e.target.value)}>
                 <option value="">Leave for manual review / matching</option>
                 {groupedCategories.expenses.length > 0 && (
                   <optgroup label="Expenses">
@@ -432,12 +651,22 @@ export default function RulesPage() {
             </div>
 
             <div className="field">
-              <label>GST / HST tax code</label>
-              <select className="input" value={form.taxCode} onChange={(e) => setForm({ ...form, taxCode: e.target.value })}>
+              <label>GST / HST tax code {form.categoryCode ? '(required for operating)' : ''}</label>
+              <select
+                className="input"
+                value={form.taxCode}
+                onChange={(e) => {
+                  setForm({ ...form, taxCode: e.target.value });
+                  setFormTaxHint(null);
+                }}
+              >
                 {BANKING_TAX_PRESETS.map((p) => (
                   <option key={p.code || 'none'} value={p.code}>{p.label}</option>
                 ))}
               </select>
+              {formTaxHint && (
+                <p className="text-[11px] text-[var(--text-muted)] mt-1">{formTaxHint}</p>
+              )}
             </div>
           </div>
 
@@ -486,18 +715,20 @@ export default function RulesPage() {
           No rules yet. Create one and it will apply to the next import — and you can preview &amp; apply it to existing To Review rows.
         </div>
       ) : (
-        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] overflow-x-auto max-w-[1040px]">
-          <div className="min-w-[820px]">
-            <div className="grid grid-cols-[36px_36px_1fr_210px_90px_70px_80px_110px_36px] px-4 py-2 bg-[var(--surface-2)] border-b border-[var(--border)] font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-faint)]">
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] overflow-x-auto max-w-[1080px]">
+          <div className="min-w-[860px]">
+            <div className="grid grid-cols-[36px_36px_1fr_200px_130px_64px_76px_104px_36px] px-4 py-2 bg-[var(--surface-2)] border-b border-[var(--border)] font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-faint)]">
               <div>#</div><div /><div>Rule &amp; Scope</div><div>Category</div><div>Tax</div><div className="text-right">Applied</div><div className="text-right">Auto-post</div><div className="text-right">Existing</div><div />
             </div>
             {rules.map((rule, i) => {
               const catLabel = rule.setCategoryCode
                 ? (coaNameByCode.get(rule.setCategoryCode) ?? rule.setCategoryCode)
                 : 'Leave for matching';
-              const taxPreset = getBankingTaxPreset(rule.setTaxCode);
+              const coa = rule.setCategoryCode ? coaByCode.get(rule.setCategoryCode) : undefined;
+              const isOperating = Boolean(coa && (coa.type === 'income' || coa.type === 'expense'));
+              const missingTax = isOperating && !(rule.setTaxCode && rule.setTaxCode.trim());
               return (
-                <div key={rule.id} className="grid grid-cols-[36px_36px_1fr_210px_90px_70px_80px_110px_36px] px-4 py-2.5 border-b border-[var(--surface-3)] last:border-b-0 items-center text-[13px] gap-1">
+                <div key={rule.id} className="grid grid-cols-[36px_36px_1fr_200px_130px_64px_76px_104px_36px] px-4 py-2.5 border-b border-[var(--surface-3)] last:border-b-0 items-center text-[13px] gap-1">
                   <div className="font-mono text-[var(--text-faint)]">{i + 1}</div>
                   <div className="flex flex-col">
                     <button onClick={() => move(i, -1)} className="text-[var(--text-faint)] hover:text-[var(--text-strong)] transition-colors" aria-label="Move up"><ChevronUp size={13} /></button>
@@ -513,8 +744,22 @@ export default function RulesPage() {
                     </div>
                   </div>
                   <div className="text-[12px] text-[var(--text)] truncate" title={catLabel}>{catLabel}</div>
-                  <div className="font-mono text-[11px] text-[var(--text-muted)]">
-                    {taxPreset && taxPreset.code ? taxPreset.shortLabel : (rule.setTaxCode || '—')}
+                  <div>
+                    <select
+                      aria-label={`Tax code for rule ${rule.name}`}
+                      disabled={updatingRuleTaxId === rule.id}
+                      value={rule.setTaxCode ?? ''}
+                      onChange={(e) => updateRuleTaxCode(rule, e.target.value)}
+                      className={cn(
+                        'w-full h-[28px] px-1.5 text-[11px] rounded-md border bg-[var(--surface)] text-[var(--text-strong)]',
+                        missingTax ? 'border-amber-500/80 text-amber-800 dark:text-amber-200' : 'border-[var(--border)]',
+                      )}
+                    >
+                      <option value="">{missingTax ? 'Missing tax!' : 'No tax / Unset'}</option>
+                      {BANKING_TAX_PRESETS.filter((p) => p.code).map((p) => (
+                        <option key={p.code} value={p.code}>{p.shortLabel}</option>
+                      ))}
+                    </select>
                   </div>
                   <div className="font-mono text-right tabular-nums text-[var(--text-muted)]">{rule.appliedCount}</div>
                   <div className="text-right">
@@ -523,7 +768,13 @@ export default function RulesPage() {
                       aria-checked={rule.autoPost}
                       onClick={() => toggleAutoPost(rule)}
                       className={cn('inline-block w-[34px] h-[20px] rounded-full relative transition-colors', rule.autoPost ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]')}
-                      title={rule.autoPost ? 'Auto-post enabled' : 'Auto-post disabled (safer)'}
+                      title={
+                        missingTax && rule.autoPost
+                          ? 'Auto-post blocked on operating rule until Tax Code is assigned'
+                          : rule.autoPost
+                            ? 'Auto-post enabled'
+                            : 'Auto-post disabled (safer)'
+                      }
                     >
                       <span className={cn('block w-[16px] h-[16px] rounded-full bg-white absolute top-[2px] transition-all', rule.autoPost ? 'left-[16px]' : 'left-[2px]')} />
                     </button>

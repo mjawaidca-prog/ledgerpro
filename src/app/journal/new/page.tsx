@@ -493,16 +493,50 @@ export default function NewJournalEntryPage() {
             </CardBody>
           </Card>
 
-          {/* Submit */}
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-[var(--text-faint)]">
-              This will create a manual journal entry and update GL account balances immediately.
-            </p>
-            <Button type="submit" disabled={submitting || !isBalanced}>
-              {submitting ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
-              Post Journal Entry
-            </Button>
-          </div>
+          {/* Direct tax control account inline validation */}
+          {(() => {
+            const hasExpandedTax = lines.some((l) => Boolean(l.taxProvince));
+            const missingControlLines = hasExpandedTax
+              ? []
+              : lines.filter(
+                  (l) =>
+                    TAX_CONTROL_CODES.has(l.glAccountCode) &&
+                    (!l.taxDetailCode || l.taxDetailBase === '' || Number(l.taxDetailBase) < 0),
+                );
+            return (
+              <>
+                {missingControlLines.length > 0 && (
+                  <Alert variant="warning" className="mb-4">
+                    <AlertTriangle size={16} />
+                    <span>
+                      Direct posting to tax control account{missingControlLines.length > 1 ? 's' : ''}{' '}
+                      <strong>{missingControlLines.map((l) => l.glAccountCode).join(', ')}</strong> requires a{' '}
+                      <strong>Tax Code</strong> and <strong>Taxable Base</strong> on each tax line so the GST/HST return retains full document detail.
+                    </span>
+                  </Alert>
+                )}
+
+                {/* Submit */}
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-[var(--text-faint)]">
+                    This will create a manual journal entry and update GL account balances immediately.
+                  </p>
+                  <Button
+                    type="submit"
+                    disabled={submitting || !isBalanced || missingControlLines.length > 0}
+                    title={
+                      missingControlLines.length > 0
+                        ? `Enter Tax Code and Taxable Base for control account ${missingControlLines.map((l) => l.glAccountCode).join(', ')} before posting`
+                        : undefined
+                    }
+                  >
+                    {submitting ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
+                    Post Journal Entry
+                  </Button>
+                </div>
+              </>
+            );
+          })()}
         </form>
       </div>
     </AppShell>
