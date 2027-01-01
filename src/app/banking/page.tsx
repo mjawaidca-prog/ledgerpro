@@ -726,6 +726,83 @@ export default function BankingPage() {
     busy: boolean;
     error: string | null;
   } | null>(null);
+  const [separateGlModal, setSeparateGlModal] = useState<{
+    loading: boolean;
+    busy: boolean;
+    accountId: string;
+    accountName: string;
+    currentGlCode: string;
+    currentGlName: string;
+    sharedWith: string[];
+    proposedGlCode: string;
+    proposedGlName: string;
+    parentCode: string;
+    gifiCode: string | null;
+    historicalPostedCount: number;
+    error: string | null;
+  } | null>(null);
+
+  async function openSeparateGlModal(acct: FinancialAccount) {
+    setSeparateGlModal({
+      loading: true,
+      busy: false,
+      accountId: acct.id,
+      accountName: acct.name,
+      currentGlCode: acct.glAccountCode || '',
+      currentGlName: '',
+      sharedWith: [],
+      proposedGlCode: '',
+      proposedGlName: acct.name,
+      parentCode: acct.glAccountCode || '',
+      gifiCode: null,
+      historicalPostedCount: 0,
+      error: null,
+    });
+    try {
+      const res = await fetchWithTenantHeaders(`/api/accounts/${acct.id}/assign-dedicated-gl`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to preview dedicated GL assignment');
+      const d = json.data;
+      setSeparateGlModal({
+        loading: false,
+        busy: false,
+        accountId: d.accountId,
+        accountName: d.accountName,
+        currentGlCode: d.currentGlCode,
+        currentGlName: d.currentGlName,
+        sharedWith: Array.isArray(d.sharedWith) ? d.sharedWith : [],
+        proposedGlCode: d.proposedGlCode,
+        proposedGlName: d.proposedGlName,
+        parentCode: d.parentCode,
+        gifiCode: d.gifiCode ?? null,
+        historicalPostedCount: Number(d.historicalPostedCount) || 0,
+        error: null,
+      });
+    } catch (e: any) {
+      setSeparateGlModal((prev) => prev ? { ...prev, loading: false, error: e?.message || 'Preview failed' } : null);
+    }
+  }
+
+  async function confirmSeparateGl() {
+    if (!separateGlModal || separateGlModal.loading || separateGlModal.busy) return;
+    setSeparateGlModal((prev) => prev ? { ...prev, busy: true, error: null } : null);
+    try {
+      const res = await fetchWithTenantHeaders(`/api/accounts/${separateGlModal.accountId}/assign-dedicated-gl`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: separateGlModal.proposedGlName }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to assign dedicated GL account');
+      const createdCode = json.data?.glAccountCode || separateGlModal.proposedGlCode;
+      setSeparateGlModal(null);
+      setToast({ message: `Assigned dedicated GL ${createdCode} to ${separateGlModal.accountName}.`, type: 'success' });
+      fetchAccounts();
+      fetchChartAccounts();
+    } catch (e: any) {
+      setSeparateGlModal((prev) => prev ? { ...prev, busy: false, error: e?.message || 'Failed to assign dedicated GL' } : null);
+    }
+  }
 
   async function openPostToGLModal() {
     const isAll = !selectedAccountId || selectedAccountId === 'all';
@@ -1739,7 +1816,17 @@ export default function BankingPage() {
             )}
             <div className="flex flex-wrap items-center gap-2 mt-2">
               {acct.sharedGlCount && acct.sharedGlCount > 1 && (
-                <Badge variant="overdue">Shared GL {acct.glAccountCode} (×{acct.sharedGlCount})</Badge>
+                <>
+                  <Badge variant="overdue">Shared GL {acct.glAccountCode} (×{acct.sharedGlCount})</Badge>
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); openSeparateGlModal(acct); }}
+                    className="text-xs text-[var(--primary)] hover:underline font-medium"
+                    title="Create and link a dedicated child GL sub-account for this financial account"
+                  >
+                    Separate GL
+                  </button>
+                </>
               )}
               {acct.kind === 'loan' && acct.balanceDifference !== null && acct.balanceDifference !== undefined && Math.abs(acct.balanceDifference) > 0.01 ? (
                 <Badge variant="overdue">Variance</Badge>
@@ -2645,6 +2732,81 @@ export default function BankingPage() {
                 className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--danger)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {deleteAllModal.busy ? 'Deleting…' : 'Delete transactions'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {separateGlModal && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="separate-gl-modal-title"
+          onClick={() => !separateGlModal.busy && setSeparateGlModal(null)}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-lg w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="separate-gl-modal-title" className="text-base font-semibold text-[var(--text-strong)]">
+              Assign dedicated GL account — {separateGlModal.accountName}
+            </h3>
+            {separateGlModal.loading ? (
+              <div className="flex items-center gap-2 text-sm text-[var(--text-muted)] py-4">
+                <Loader2 size={16} className="animate-spin" /> Checking Chart of Accounts…
+              </div>
+            ) : (
+              <>
+                <p className="text-sm text-[var(--text-muted)]">
+                  This account currently shares GL <strong>{separateGlModal.currentGlCode}</strong>
+                  {separateGlModal.sharedWith.length > 0 ? ` with ${separateGlModal.sharedWith.join(', ')}` : ''}.
+                  Creating a dedicated child GL sub-account separates its Book Balance and bank reconciliation cleanly.
+                </p>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs font-mono space-y-1">
+                  <div>New GL code: <strong>{separateGlModal.proposedGlCode}</strong> (child of {separateGlModal.parentCode})</div>
+                  <div>GIFI code: <strong>{separateGlModal.gifiCode || 'Inherited from parent'}</strong></div>
+                  <div>Historical posted rows on this account: <strong>{separateGlModal.historicalPostedCount}</strong></div>
+                </div>
+                <div className="field">
+                  <label htmlFor="separate-gl-name-input" className="text-xs font-medium text-[var(--text-strong)]">
+                    Sub-account name
+                  </label>
+                  <input
+                    id="separate-gl-name-input"
+                    type="text"
+                    className="input mt-1"
+                    value={separateGlModal.proposedGlName}
+                    onChange={(e) => setSeparateGlModal((prev) => prev ? { ...prev, proposedGlName: e.target.value } : null)}
+                  />
+                </div>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Safe &amp; non-destructive: historical posted journal entries remain untouched on GL {separateGlModal.currentGlCode}. Future postings and reconciliations for {separateGlModal.accountName} will use GL {separateGlModal.proposedGlCode}.
+                </p>
+                {separateGlModal.error && (
+                  <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">
+                    {separateGlModal.error}
+                  </div>
+                )}
+              </>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={separateGlModal.busy}
+                onClick={() => setSeparateGlModal(null)}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={separateGlModal.loading || separateGlModal.busy || !separateGlModal.proposedGlCode}
+                onClick={confirmSeparateGl}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45"
+              >
+                {separateGlModal.busy ? 'Assigning…' : `Create & link GL ${separateGlModal.proposedGlCode || ''}`}
               </button>
             </div>
           </div>
