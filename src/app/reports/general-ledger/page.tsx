@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AppShell } from '@/components/shell/AppShell';
 import { Card, CardHeader, CardBody } from '@/components/ui/Card';
@@ -11,7 +11,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, FileText, 
 import { exportGL } from '@/lib/export';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod, parseLocalDate, generalLedgerTitle } from '@/lib/report-format';
+import { formatReportPeriod, parseLocalDate, generalLedgerTitle, localTodayYmd, priorFiscalYearRange } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { syncReportDateParams, sanitizeReportDate } from '@/lib/report-date';
 
@@ -69,23 +69,29 @@ function GLContent() {
 
   const fy = useFiscalYear();
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = localTodayYmd(now);
 
   // Compute fallback FY dates — handles empty strings from useFiscalYear before it loads
   const defaultFYStart = fy.fiscalYearStart || `${now.getFullYear()}-01-01`;
   const defaultFYEnd = fy.fiscalYearEnd || today;
-  const fyLabel = fy.defaultYear ? `FY ${fy.defaultYear}` : 'FY';
-  const lastFYLabel = fy.defaultYear ? `FY ${parseInt(fy.defaultYear) - 1}` : 'Last FY';
+  const fyLabel = fy.fyLabel;
+  const lastFYLabel = fy.lastFyLabel;
 
+  const hadInitialUrlDate = useRef(Boolean(urlStart && urlEnd));
+  const [fyApplied, setFyApplied] = useState(Boolean(urlStart && urlEnd));
   const [startDate, setStartDate] = useState(sanitizeReportDate(urlStart, defaultFYStart));
   const [endDate, setEndDate] = useState(sanitizeReportDate(urlEnd, defaultFYEnd));
   const [activePreset, setActivePreset] = useState(urlStart ? 'Custom' : fyLabel);
   useEffect(() => {
-    if (fy.loaded && !urlStart && activePreset === fyLabel) {
-      setStartDate(defaultFYStart);
-      setEndDate(defaultFYEnd);
+    if (fy.loaded && !hadInitialUrlDate.current) {
+      if (fy.fiscalYearStart && fy.fiscalYearEnd) {
+        setStartDate(fy.fiscalYearStart);
+        setEndDate(fy.fiscalYearEnd);
+        setActivePreset(fy.fyLabel);
+      }
+      setFyApplied(true);
     }
-  }, [fy.loaded]);
+  }, [fy.loaded, fy.fiscalYearStart, fy.fiscalYearEnd, fy.fyLabel]);
 
   // Dynamic date presets — all 6 matching the other report pages
   const datePresets = [
@@ -93,13 +99,7 @@ function GLContent() {
     { label: 'Last month', get: () => ({ start: format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd'), end: format(endOfMonth(subMonths(now, 1)), 'yyyy-MM-dd') }) },
     { label: 'This quarter', get: () => ({ start: format(startOfQuarter(now), 'yyyy-MM-dd'), end: today }) },
     { label: fyLabel, get: () => ({ start: defaultFYStart, end: defaultFYEnd }) },
-    { label: lastFYLabel, get: () => {
-      const s = fy.fiscalYearStart ? parseLocalDate(fy.fiscalYearStart) : new Date(now.getFullYear() - 1, 0, 1);
-      s.setFullYear(s.getFullYear() - 1);
-      const e = fy.fiscalYearEnd ? parseLocalDate(fy.fiscalYearEnd) : new Date(now.getFullYear() - 1, 11, 31);
-      e.setFullYear(e.getFullYear() - 1);
-      return { start: s.toISOString().slice(0, 10), end: e.toISOString().slice(0, 10) };
-    }},
+    { label: lastFYLabel, get: () => priorFiscalYearRange(fy.fiscalYearStart, fy.fiscalYearEnd, now) },
     { label: 'Custom', get: () => ({ start: startDate, end: endDate }) },
   ];
   const [data, setData] = useState<GLData | null>(null);
@@ -108,6 +108,7 @@ function GLContent() {
   const [page, setPage] = useState(1);
 
   const fetchData = useCallback(async () => {
+    if (!fyApplied && !hadInitialUrlDate.current) return;
     setLoading(true);
     setError(null);
     try {
@@ -121,12 +122,14 @@ function GLContent() {
     } finally {
       setLoading(false);
     }
-  }, [code, startDate, endDate, page]);
+  }, [code, startDate, endDate, page, fyApplied]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
   // Keep the chosen range in the URL so reloads/shared links keep it.
-  useEffect(() => { syncReportDateParams({ start: startDate, end: endDate }); }, [startDate, endDate]);
+  useEffect(() => {
+    if (fyApplied || hadInitialUrlDate.current) syncReportDateParams({ start: startDate, end: endDate });
+  }, [startDate, endDate, fyApplied]);
 
   function applyPreset(preset: typeof datePresets[0]) {
     const { start, end } = preset.get();

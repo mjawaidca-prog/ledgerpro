@@ -9,7 +9,21 @@ import {
   summarizeUnpostedTransactions,
   type MonthlyGlMetricRow,
 } from '@/lib/dashboard-metrics';
+import {
+  anchorMonthDay,
+  chooseDefaultFiscalYear,
+  firstFiscalYearOf,
+} from '@/lib/fiscal-year';
+import { formatFiscalYearBadge, formatReportPeriod, priorFiscalYearRange } from '@/lib/report-format';
 export const dynamic = 'force-dynamic';
+
+function ymdToUtcStart(ymd: string): Date {
+  return new Date(`${ymd.slice(0, 10)}T00:00:00.000Z`);
+}
+
+function ymdToUtcEnd(ymd: string): Date {
+  return new Date(`${ymd.slice(0, 10)}T23:59:59.999Z`);
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -20,47 +34,117 @@ export async function GET(req: NextRequest) {
     const rangeParam = searchParams.get('range') ?? 'year';
 
     const now = new Date();
+    const todayYmd = now.toISOString().slice(0, 10);
+
+    // Resolve company fiscal year + income/expense accounts first so Dashboard
+    // uses the EXACT same active fiscal year as P&L, Trial Balance, and GST.
+    const [company, expenseAccounts, incomeAccounts, latestJournal] = await Promise.all([
+      db.company.findUnique({
+        where: { id: companyId },
+        select: { fiscalYearStart: true, firstFiscalYearEnd: true },
+      }),
+      db.chartOfAccount.findMany({ where: { companyId, type: 'expense', active: true }, select: { name: true, code: true } }),
+      db.chartOfAccount.findMany({ where: { companyId, type: 'income', active: true }, select: { name: true, code: true } }),
+      db.journalEntry.findFirst({
+        where: { companyId },
+        orderBy: { entryDate: 'desc' },
+        select: { entryDate: true },
+      }),
+    ]);
+
+    const ieCodes = [...incomeAccounts.map((a) => a.code), ...expenseAccounts.map((a) => a.code)];
+    const latestIE = ieCodes.length > 0
+      ? await db.journalEntry.findFirst({
+          where: { companyId, lines: { some: { glAccountCode: { in: ieCodes } } } },
+          orderBy: { entryDate: 'desc' },
+          select: { entryDate: true },
+        })
+      : null;
+
+    const anchor = anchorMonthDay(company?.fiscalYearStart ?? new Date(Date.UTC(now.getUTCFullYear(), 0, 1)));
+    const firstYear = company?.fiscalYearStart
+      ? firstFiscalYearOf(company.fiscalYearStart, company.firstFiscalYearEnd ?? null)
+      : null;
+    const activeFy = chooseDefaultFiscalYear({
+      anchor,
+      todayYmd,
+      latestIncomeExpenseYmd: latestIE?.entryDate ? latestIE.entryDate.toISOString().slice(0, 10) : null,
+      latestJournalYmd: latestJournal?.entryDate ? latestJournal.entryDate.toISOString().slice(0, 10) : null,
+      firstYear,
+    });
 
     // Calculate date ranges
-    function getPeriodRange(r: string): { start: Date; end: Date; priorStart: Date; priorEnd: Date } {
-      let start: Date, priorStart: Date, priorEnd: Date;
-      const end = now;
-
+    function getPeriodRange(r: string): {
+      start: Date;
+      end: Date;
+      priorStart: Date;
+      priorEnd: Date;
+      startYmd: string;
+      endYmd: string;
+      label: string;
+      fyBadge: string;
+    } {
+      const fyBadge = formatFiscalYearBadge(activeFy.start, activeFy.end, String(activeFy.labelYear));
       switch (r) {
         case 'month': {
-          start = new Date(now.getFullYear(), now.getMonth(), 1);
-          priorStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-          priorEnd = new Date(now.getFullYear(), now.getMonth(), 0);
-          break;
+          const y = now.getUTCFullYear();
+          const m = now.getUTCMonth();
+          const s = new Date(Date.UTC(y, m, 1));
+          const e = new Date(Date.UTC(y, m, now.getUTCDate(), 23, 59, 59, 999));
+          const ps = new Date(Date.UTC(y, m - 1, 1));
+          const pe = new Date(Date.UTC(y, m, 0, 23, 59, 59, 999));
+          const sYmd = s.toISOString().slice(0, 10);
+          const eYmd = e.toISOString().slice(0, 10);
+          return {
+            start: s, end: e, priorStart: ps, priorEnd: pe,
+            startYmd: sYmd, endYmd: eYmd,
+            label: formatReportPeriod('period-range', eYmd, sYmd).replace(/^For the period /, ''),
+            fyBadge,
+          };
         }
         case 'quarter': {
-          const q = Math.floor(now.getMonth() / 3);
-          start = new Date(now.getFullYear(), q * 3, 1);
+          const y = now.getUTCFullYear();
+          const q = Math.floor(now.getUTCMonth() / 3);
+          const s = new Date(Date.UTC(y, q * 3, 1));
+          const e = new Date(Date.UTC(y, now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999));
           const priorQ = q - 1 >= 0 ? q - 1 : 3;
-          const priorYear = q - 1 >= 0 ? now.getFullYear() : now.getFullYear() - 1;
-          priorStart = new Date(priorYear, priorQ * 3, 1);
-          priorEnd = new Date(now.getFullYear(), q * 3, 0);
-          break;
+          const priorYear = q - 1 >= 0 ? y : y - 1;
+          const ps = new Date(Date.UTC(priorYear, priorQ * 3, 1));
+          const pe = new Date(Date.UTC(y, q * 3, 0, 23, 59, 59, 999));
+          const sYmd = s.toISOString().slice(0, 10);
+          const eYmd = e.toISOString().slice(0, 10);
+          return {
+            start: s, end: e, priorStart: ps, priorEnd: pe,
+            startYmd: sYmd, endYmd: eYmd,
+            label: formatReportPeriod('period-range', eYmd, sYmd).replace(/^For the period /, ''),
+            fyBadge,
+          };
         }
-        default: { // year
-          start = new Date(now.getFullYear(), 0, 1);
-          priorStart = new Date(now.getFullYear() - 1, 0, 1);
-          priorEnd = new Date(now.getFullYear() - 1, 11, 31);
+        default: {
+          // Active fiscal year — matches P&L, Trial Balance, COA, and GST Return.
+          const prior = priorFiscalYearRange(activeFy.start, activeFy.end, now);
+          return {
+            start: ymdToUtcStart(activeFy.start),
+            end: ymdToUtcEnd(activeFy.end),
+            priorStart: ymdToUtcStart(prior.start),
+            priorEnd: ymdToUtcEnd(prior.end),
+            startYmd: activeFy.start,
+            endYmd: activeFy.end,
+            label: `${fyBadge} (${formatReportPeriod('period-range', activeFy.end, activeFy.start).replace(/^For the period /, '')})`,
+            fyBadge,
+          };
         }
       }
-
-      return { start, end, priorStart, priorEnd };
     }
 
-    const { start, end, priorStart, priorEnd } = getPeriodRange(rangeParam);
-    const yearStart = new Date(Date.UTC(now.getFullYear(), 0, 1));
-    const yearEnd = new Date(Date.UTC(now.getFullYear(), 11, 31, 23, 59, 59, 999));
+    const { start, end, priorStart, priorEnd, startYmd, endYmd, label: periodLabel, fyBadge } = getPeriodRange(rangeParam);
+    const chartYear = Number(activeFy.start.slice(0, 4)) || now.getUTCFullYear();
+    const yearStart = new Date(Date.UTC(chartYear, 0, 1));
+    const yearEnd = new Date(Date.UTC(chartYear, 11, 31, 23, 59, 59, 999));
 
     // Fetch all data in parallel
     const [
       invoices,
-      expenseAccounts,
-      incomeAccounts,
       currentActivity,
       priorActivity,
       bankAccounts,
@@ -69,28 +153,18 @@ export async function GET(req: NextRequest) {
       overdueCount,
       totalInvoiceCount,
       unpostedInPeriod,
-      priorUnpostedInPeriod,
-      yearUnpostedTransactions,
     ] = await Promise.all([
       // Current period invoices
       db.invoice.findMany({
-        where: { companyId, status: { not: 'void' }, issueDate: { gte: start } },
+        where: { companyId, status: { not: 'void' }, issueDate: { gte: start, lte: endOfDay(end) } },
         select: { total: true, paidAmount: true, status: true, issueDate: true },
       }),
-      // COA expense accounts
-      db.chartOfAccount.findMany({ where: { companyId, type: 'expense', active: true }, select: { name: true, code: true } }),
-      // COA income accounts
-      db.chartOfAccount.findMany({ where: { companyId, type: 'income', active: true }, select: { name: true, code: true } }),
-      // Period-scoped GL activity (same canonical source as Profit & Loss)
+      // Period-scoped GL activity (same canonical source as Profit & Loss, COA, TB, GST)
       getGLActivity(companyId, { from: start, to: endOfDay(end) }),
       getGLActivity(companyId, { from: priorStart, to: endOfDay(priorEnd) }),
       // Bank accounts with unreconciled counts.
       // Definition (shared, lib/banking/counts.ts isUnreconciled):
-      // reconciledAt IS NULL AND status != 'excluded'. NOTE: Post-to-GL
-      // sets status='reconciled' (posted) WITHOUT setting reconciledAt, so
-      // this count includes posted rows — it is a "to RECONCILE" count and
-      // must never be labelled "to review" (review = status toreview/
-      // transfer). Keep this Prisma filter in sync with counts.ts.
+      // reconciledAt IS NULL AND status != 'excluded'.
       db.financialAccount.findMany({
         where: { companyId, isActive: true },
         select: {
@@ -115,22 +189,11 @@ export async function GET(req: NextRequest) {
       }),
       db.invoice.count({ where: { companyId, status: { in: ['sent', 'overdue'] }, dueDate: { lt: now } } }),
       db.invoice.count({ where: { companyId, status: { not: 'void' } } }),
-      // Unposted transactions in current period — includes categorized and toreview/transfer
-      // so freshly imported bank rows surface before the user runs "Post to GL".
+      // Unposted bank rows in period (excluding transfers) — reported separately
+      // as informational context, NEVER mixed into Accrual Posted GL Revenue/Expenses.
       db.transaction.findMany({
-        where: { companyId, date: { gte: start, lte: endOfDay(end) }, status: { in: ['categorized', 'toreview', 'transfer'] } },
+        where: { companyId, date: { gte: start, lte: endOfDay(end) }, status: { in: ['categorized', 'toreview'] } },
         select: { amount: true, category: { select: { type: true } } },
-      }),
-      // Unposted transactions in prior period (apples-to-apples delta)
-      db.transaction.findMany({
-        where: { companyId, date: { gte: priorStart, lte: endOfDay(priorEnd) }, status: { in: ['categorized', 'toreview', 'transfer'] } },
-        select: { amount: true, category: { select: { type: true } } },
-      }),
-      // Unposted bank transactions across the calendar year for the monthly chart
-      db.transaction.findMany({
-        where: { companyId, date: { gte: yearStart, lte: yearEnd }, status: { in: ['categorized', 'toreview', 'transfer'] } },
-        select: { amount: true, date: true, category: { select: { type: true } } },
-        orderBy: { date: 'asc' },
       }),
     ]);
 
@@ -140,7 +203,7 @@ export async function GET(req: NextRequest) {
     for (const a of expenseAccounts) accountTypeByCode.set(a.code, 'expense');
     const trackedCodes = Array.from(accountTypeByCode.keys());
 
-    // Fetch calendar-year posted income/expense journal lines + financial account balances in parallel
+    // Fetch active-year posted income/expense journal lines + financial account balances in parallel
     const [yearJournalLines, financialAccountBalances] = await Promise.all([
       trackedCodes.length > 0
         ? db.journalLine.findMany({
@@ -159,7 +222,7 @@ export async function GET(req: NextRequest) {
       getFinancialAccountBalances(companyId, bankAccounts),
     ]);
 
-    // ─── KPIs (period-scoped GL activity + unposted in-period bank rows) ───
+    // ─── KPIs: strictly Posted GL (Accrual) so Dashboard ties 100% to P&L, COA, TB, and GST ───
     const postedRevenue = incomeAccounts.reduce(
       (s, a) => s + normalBalance('income', currentActivity[a.code]),
       0
@@ -168,34 +231,27 @@ export async function GET(req: NextRequest) {
       (s, a) => s + normalBalance('expense', currentActivity[a.code]),
       0
     );
-    const unpostedCurrent = summarizeUnpostedTransactions(
+    const currentRevenue = postedRevenue;
+    const currentExpenses = postedExpenses;
+    const netIncome = currentRevenue - currentExpenses;
+
+    // Separate informational summary of unposted bank rows (excludes transfers)
+    const unpostedMetrics = summarizeUnpostedTransactions(
       unpostedInPeriod.map((tx) => ({
         amount: Number(tx.amount),
         categoryType: tx.category?.type ?? null,
       }))
     );
 
-    const currentRevenue = postedRevenue + unpostedCurrent.revenue;
-    const currentExpenses = postedExpenses + unpostedCurrent.expenses;
-    const netIncome = currentRevenue - currentExpenses;
-
-    // Prior period KPIs for delta (same GL + unposted formula)
-    const priorPostedRevenue = incomeAccounts.reduce(
+    // Prior period KPIs for delta (same Posted GL formula)
+    const priorRevenue = incomeAccounts.reduce(
       (s, a) => s + normalBalance('income', priorActivity[a.code]),
       0
     );
-    const priorPostedExpenses = expenseAccounts.reduce(
+    const priorExpenses = expenseAccounts.reduce(
       (s, a) => s + normalBalance('expense', priorActivity[a.code]),
       0
     );
-    const unpostedPrior = summarizeUnpostedTransactions(
-      priorUnpostedInPeriod.map((tx) => ({
-        amount: Number(tx.amount),
-        categoryType: tx.category?.type ?? null,
-      }))
-    );
-    const priorRevenue = priorPostedRevenue + unpostedPrior.revenue;
-    const priorExpenses = priorPostedExpenses + unpostedPrior.expenses;
     const priorNetIncome = priorRevenue - priorExpenses;
 
     const revenueDelta = computePercentDelta(currentRevenue, priorRevenue);
@@ -217,7 +273,7 @@ export async function GET(req: NextRequest) {
       financialAccountBalances,
     );
 
-    // ─── Monthly Income vs Expenses (GL journal lines + unposted bank rows, UTC month labels) ───
+    // ─── Monthly Income vs Expenses (Posted GL only, UTC month labels) ───
     const glMetricRows: MonthlyGlMetricRow[] = [];
     for (const line of yearJournalLines) {
       const accountType = accountTypeByCode.get(line.glAccountCode);
@@ -229,15 +285,7 @@ export async function GET(req: NextRequest) {
         credit: Number(line.credit),
       });
     }
-    const cashFlow = buildMonthlyIncomeExpenseSeries(
-      now.getFullYear(),
-      glMetricRows,
-      yearUnpostedTransactions.map((tx) => ({
-        amount: Number(tx.amount),
-        date: tx.date,
-        categoryType: tx.category?.type ?? null,
-      }))
-    );
+    const cashFlow = buildMonthlyIncomeExpenseSeries(chartYear, glMetricRows, []);
 
     // ─── Top Expenses (period-scoped GL activity) ───
     const topExpenses = expenseAccounts
@@ -300,6 +348,11 @@ export async function GET(req: NextRequest) {
           outstandingCount: overdueCount,
           invoiceCount: totalInvoiceCount,
         },
+        unpostedSummary: {
+          count: unpostedInPeriod.length,
+          inflow: round2(unpostedMetrics.revenue),
+          outflow: round2(unpostedMetrics.expenses),
+        },
         cashFlow,
         topExpenses,
         invoicesAttention,
@@ -317,6 +370,11 @@ export async function GET(req: NextRequest) {
           range: rangeParam,
           start,
           end,
+          startYmd,
+          endYmd,
+          label: periodLabel,
+          fyBadge,
+          basis: 'Accrual (Posted GL)',
         },
       },
     });

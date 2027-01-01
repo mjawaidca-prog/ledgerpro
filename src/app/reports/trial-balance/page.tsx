@@ -8,7 +8,7 @@ import { money } from '@/lib/money';
 import { format, endOfMonth, subMonths } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
-import { parseLocalDate, formatReportPeriod } from '@/lib/report-format';
+import { parseLocalDate, formatReportPeriod, localTodayYmd } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 import { exportTrialBalance, exportCaseWareTrialBalance, exportTbGifiTrialBalance } from '@/lib/export';
@@ -68,10 +68,10 @@ export default function TrialBalancePage() {
   const router = useRouter();
   const fy = useFiscalYear();
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = localTodayYmd(now);
   const fyStart = fy.fiscalYearStart ? parseLocalDate(fy.fiscalYearStart) : new Date(now.getFullYear(), 0, 1);
   const fyEnd = fy.fiscalYearEnd ? parseLocalDate(fy.fiscalYearEnd) : new Date(now.getFullYear(), 11, 31);
-  const fyLabel = fy.defaultYear ? `FY ${fy.defaultYear}` : 'FY';
+  const fyLabel = fy.fyLabel;
 
   type PresetKey = 'today' | 'last_month_end' | 'q1_end' | 'q2_end' | 'fy_end' | 'custom';
   const [preset, setPreset] = useState<PresetKey>('fy_end');
@@ -92,6 +92,7 @@ export default function TrialBalancePage() {
   const periodDd = useDropdown(); const compareDd = useDropdown(); const exportDd = useDropdown();
 
   const hadInitialUrlDate = useRef(false);
+  const [fyApplied, setFyApplied] = useState(false);
   useEffect(() => {
     const urlAsOf = readReportDateParam('asOf');
     if (urlAsOf) {
@@ -99,16 +100,20 @@ export default function TrialBalancePage() {
       setAsOf(urlAsOf);
       setCustomDate(urlAsOf);
       setPreset('custom');
+      setFyApplied(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (fy.loaded || hadInitialUrlDate.current) syncReportDateParams({ asOf });
-  }, [asOf, fy.loaded]);
+    if (fyApplied || hadInitialUrlDate.current) syncReportDateParams({ asOf });
+  }, [asOf, fyApplied]);
   useEffect(() => {
-    if (fy.loaded && fy.fiscalYearEnd && !hadInitialUrlDate.current) {
-      setAsOf(fy.fiscalYearEnd);
-      setPreset('fy_end');
+    if (fy.loaded && !hadInitialUrlDate.current) {
+      if (fy.fiscalYearEnd) {
+        setAsOf(fy.fiscalYearEnd);
+        setPreset('fy_end');
+      }
+      setFyApplied(true);
     }
   }, [fy.loaded, fy.fiscalYearEnd]);
 
@@ -177,6 +182,7 @@ export default function TrialBalancePage() {
   }
 
   const fetchData = useCallback(async () => {
+    if (!fyApplied && !hadInitialUrlDate.current) return;
     setLoading(true); setError(null);
     try {
       const res = await fetch(`/api/reports/trial-balance?asOf=${asOf}&compare=${compareMode}`);
@@ -188,7 +194,7 @@ export default function TrialBalancePage() {
       setData(json.data);
     } catch (err: any) { setError(err?.message || 'Failed to load Trial Balance'); }
     finally { setLoading(false); }
-  }, [asOf, compareMode]);
+  }, [asOf, compareMode, fyApplied]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 

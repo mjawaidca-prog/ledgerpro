@@ -78,3 +78,56 @@ export function generalLedgerTitle(
   if (name) return `General Ledger — ${name}`;
   return 'General Ledger';
 }
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * Format a Date as a local calendar YYYY-MM-DD string.
+ * Unlike `date.toISOString().slice(0, 10)`, this never jumps ahead to tomorrow
+ * during evening hours in North American time zones (e.g., Dec 31 MST -> Jan 1 UTC).
+ */
+export function localTodayYmd(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/**
+ * Unambiguous fiscal-year badge:
+ * - Calendar year (`2026-01-01` .. `2026-12-31`) -> `FY 2026`
+ * - Split fiscal year (`2026-10-01` .. `2027-09-30`) -> `FY 2026–27`
+ * Eliminates start-year vs end-year off-by-one ambiguity on non-Dec-31 year-ends.
+ */
+export function formatFiscalYearBadge(
+  startYmd?: string | null,
+  endYmd?: string | null,
+  defaultYear?: string | null,
+): string {
+  const sy = startYmd && startYmd.length >= 4 ? Number(startYmd.slice(0, 4)) : NaN;
+  const ey = endYmd && endYmd.length >= 4 ? Number(endYmd.slice(0, 4)) : NaN;
+  if (Number.isFinite(sy) && Number.isFinite(ey)) {
+    return sy === ey ? `FY ${sy}` : `FY ${sy}–${String(ey).slice(-2)}`;
+  }
+  if (defaultYear) return `FY ${defaultYear}`;
+  return 'FY';
+}
+
+/**
+ * Compute the immediately preceding fiscal year range from YYYY-MM-DD bounds
+ * without UTC `.toISOString()` timezone shifts.
+ */
+export function priorFiscalYearRange(
+  startYmd?: string | null,
+  endYmd?: string | null,
+  fallbackNow: Date = new Date(),
+): { start: string; end: string } {
+  if (startYmd && endYmd) {
+    const s = parseLocalDate(startYmd);
+    s.setFullYear(s.getFullYear() - 1);
+    const e = parseLocalDate(endYmd);
+    e.setFullYear(e.getFullYear() - 1);
+    return { start: localTodayYmd(s), end: localTodayYmd(e) };
+  }
+  const prevYear = fallbackNow.getFullYear() - 1;
+  return { start: `${prevYear}-01-01`, end: `${prevYear}-12-31` };
+}

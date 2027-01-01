@@ -36,6 +36,15 @@ interface DashboardData {
   invoicesAttention: { id: string; customer: string; total: number; dueDate: string; status: 'pending' | 'overdue'; daysOverdue: number }[];
   bankAccounts: { id: string; name: string; balance: number; kind: string; mask: string; syncStatus: string; unreconciledCount: number }[];
   recentActivity: { id: string; sourceType: string; sourceId: string | null; description: string; amount: number; date: string; createdAt: string }[];
+  unpostedSummary?: { count: number; inflow: number; outflow: number };
+  period?: {
+    range: string;
+    startYmd?: string;
+    endYmd?: string;
+    label?: string;
+    fyBadge?: string;
+    basis?: string;
+  };
 }
 
 // ─── Helpers ───
@@ -132,8 +141,16 @@ export default function DashboardPage() {
             <span className="w-1.5 h-6 rounded-full bg-gradient-to-b from-[var(--primary)] to-[var(--primary-hover)]" />
             {greeting()}, {firstName} 👋
           </h1>
-          <p className="text-sm text-[var(--text-muted)] mt-1">
-            Here's your financial overview for <span className="font-medium text-[var(--text-strong)]">{rangeLabel}</span>.
+          <p className="text-sm text-[var(--text-muted)] mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              Financial overview for{' '}
+              <span className="font-medium text-[var(--text-strong)]">
+                {d?.period?.label || rangeLabel}
+              </span>
+            </span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text-muted)]">
+              {d?.period?.basis || 'Accrual (Posted GL)'}
+            </span>
           </p>
         </div>
         <div className="flex w-full items-center gap-2 overflow-x-auto pb-1 md:w-auto md:overflow-visible md:pb-0">
@@ -244,6 +261,38 @@ export default function DashboardPage() {
                 {a.label}
               </button>
             ))}
+          </div>
+
+          {/* Tie-out & basis strip — explains exact alignment with P&L, COA, Trial Balance & GST */}
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-medium text-[var(--text-strong)]">
+                {d.period?.basis || 'Accrual (Posted GL)'}
+              </span>
+              <span>·</span>
+              <span>
+                Revenue, Expenses &amp; Net Income tie to posted General Ledger for{' '}
+                <strong className="text-[var(--text-strong)]">{d.period?.label || rangeLabel}</strong>.
+              </span>
+              {d.unpostedSummary && d.unpostedSummary.count > 0 && (
+                <button
+                  type="button"
+                  onClick={() => router.push('/banking')}
+                  className="text-[var(--primary)] hover:underline font-medium"
+                >
+                  Excludes {d.unpostedSummary.count} unposted bank row{d.unpostedSummary.count !== 1 ? 's' : ''} in Banking →
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <button type="button" onClick={() => router.push('/reports/profit-loss')} className="hover:text-[var(--text-strong)] underline-offset-2 hover:underline">P&amp;L</button>
+              <span>·</span>
+              <button type="button" onClick={() => router.push('/reports/trial-balance')} className="hover:text-[var(--text-strong)] underline-offset-2 hover:underline">Trial Balance</button>
+              <span>·</span>
+              <button type="button" onClick={() => router.push('/chart-of-accounts')} className="hover:text-[var(--text-strong)] underline-offset-2 hover:underline">COA</button>
+              <span>·</span>
+              <button type="button" onClick={() => router.push('/reports/gst-hst-return')} className="hover:text-[var(--text-strong)] underline-offset-2 hover:underline">GST Return</button>
+            </div>
           </div>
 
           {/* ── KPI Row — responsive stat cards (5 or 6 when CC Debt is present) ── */}

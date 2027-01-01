@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { AppShell } from '@/components/shell/AppShell';
 import { Card, CardHeader, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -11,7 +11,7 @@ import { format, startOfMonth, subMonths, endOfMonth, startOfQuarter } from 'dat
 import { Printer, Loader2, Download, ArrowRight, Calendar } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod, parseLocalDate } from '@/lib/report-format';
+import { formatReportPeriod, localTodayYmd, priorFiscalYearRange } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 
@@ -21,43 +21,52 @@ export default function ManagementPackagePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const fyLabel = fy.defaultYear ? `FY ${fy.defaultYear}` : 'FY';
-  const lastFYLabel = fy.defaultYear ? `FY ${parseInt(fy.defaultYear) - 1}` : 'Last FY';
+  const today = localTodayYmd(now);
+  const fyLabel = fy.fyLabel;
+  const lastFYLabel = fy.lastFyLabel;
 
   const [startDate, setStartDate] = useState(fy.fiscalYearStart || `${now.getFullYear()}-01-01`);
   const [endDate, setEndDate] = useState(fy.fiscalYearEnd || today);
   const [activePreset, setActivePreset] = useState(fyLabel);
 
+  const hadInitialUrlDate = useRef(false);
+  const [fyApplied, setFyApplied] = useState(false);
+
   // Init from URL (?start=&end=) so shared links/reloads keep the range.
   useEffect(() => {
     const s = readReportDateParam('start');
     const e = readReportDateParam('end');
-    if (s && e) { setStartDate(s); setEndDate(e); setActivePreset('Custom'); }
+    if (s && e) {
+      hadInitialUrlDate.current = true;
+      setStartDate(s);
+      setEndDate(e);
+      setActivePreset('Custom');
+      setFyApplied(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => { syncReportDateParams({ start: startDate, end: endDate }); }, [startDate, endDate]);
+  useEffect(() => {
+    if (fyApplied || hadInitialUrlDate.current) syncReportDateParams({ start: startDate, end: endDate });
+  }, [startDate, endDate, fyApplied]);
 
   useEffect(() => {
-    if (fy.loaded && activePreset === fyLabel) {
-      setStartDate(fy.fiscalYearStart);
-      setEndDate(fy.fiscalYearEnd || today);
+    if (fy.loaded && !hadInitialUrlDate.current) {
+      if (fy.fiscalYearStart && fy.fiscalYearEnd) {
+        setStartDate(fy.fiscalYearStart);
+        setEndDate(fy.fiscalYearEnd);
+        setActivePreset(fy.fyLabel);
+      }
+      setFyApplied(true);
     }
-  }, [fy.loaded, fy.fiscalYearStart, fy.fiscalYearEnd]);
+  }, [fy.loaded, fy.fiscalYearStart, fy.fiscalYearEnd, fy.fyLabel]);
 
   const datePresets = [
     { label: 'This month', get: () => ({ start: format(startOfMonth(now), 'yyyy-MM-dd'), end: today }) },
     { label: 'Last month', get: () => ({ start: format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd'), end: format(endOfMonth(subMonths(now, 1)), 'yyyy-MM-dd') }) },
     { label: 'This quarter', get: () => ({ start: format(startOfQuarter(now), 'yyyy-MM-dd'), end: today }) },
     { label: fyLabel, get: () => ({ start: fy.fiscalYearStart || `${now.getFullYear()}-01-01`, end: fy.fiscalYearEnd || today }) },
-    { label: lastFYLabel, get: () => {
-      const s = fy.fiscalYearStart ? parseLocalDate(fy.fiscalYearStart) : new Date(now.getFullYear() - 1, 0, 1);
-      s.setFullYear(s.getFullYear() - 1);
-      const e = fy.fiscalYearEnd ? parseLocalDate(fy.fiscalYearEnd) : new Date(now.getFullYear() - 1, 11, 31);
-      e.setFullYear(e.getFullYear() - 1);
-      return { start: s.toISOString().slice(0, 10), end: e.toISOString().slice(0, 10) };
-    }},
+    { label: lastFYLabel, get: () => priorFiscalYearRange(fy.fiscalYearStart, fy.fiscalYearEnd, now) },
     { label: 'Custom', get: () => ({ start: startDate, end: endDate }) },
   ];
 
@@ -69,6 +78,7 @@ export default function ManagementPackagePage() {
   }
 
   useEffect(() => {
+    if (!fyApplied && !hadInitialUrlDate.current) return;
     async function load() {
       setLoading(true);
       try {
@@ -81,7 +91,7 @@ export default function ManagementPackagePage() {
       } finally { setLoading(false); }
     }
     load();
-  }, [startDate, endDate]);
+  }, [startDate, endDate, fyApplied]);
 
   const d = data;
 
