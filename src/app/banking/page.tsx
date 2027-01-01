@@ -643,19 +643,38 @@ export default function BankingPage() {
       setToast({ message: 'No categorized transactions to post', type: 'danger' });
       return;
     }
+    const isAll = !selectedAccountId || selectedAccountId === 'all';
+    const acctLabel = isAll
+      ? 'all visible accounts'
+      : accounts.find((a) => a.id === selectedAccountId)?.name || 'selected account';
+    const dates = categorized.map((t) => String(t.date).slice(0, 10)).sort();
+    const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
+      ? `${dates[0]} to ${dates[dates.length - 1]}`
+      : dates[0] || 'unknown date';
+    const total = categorized.reduce((s, t) => s + Number(t.amount || 0), 0);
+    const ok = window.confirm(
+      `Post ${categorized.length} categorized transaction(s) to the General Ledger?\n\n` +
+      `Account scope: ${acctLabel}\n` +
+      `Date range: ${dateRange}\n` +
+      `Net total: ${moneySigned(total)}\n\n` +
+      `Only categorized rows in the current view will be posted.`,
+    );
+    if (!ok) return;
+
     setPostingGL(true);
     try {
-      const res = await fetch('/api/transactions/post-gl', {
+      const res = await fetchWithTenantHeaders('/api/transactions/post-gl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ transactionIds: categorized.map((t) => t.id) }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to post to GL');
       setToast({ message: `Posted ${json.data.posted} transactions to General Ledger`, type: 'success' });
       fetchTransactions();
       fetchAccounts();
-    } catch {
-      setToast({ message: 'Failed to post to GL', type: 'danger' });
+    } catch (e: any) {
+      setToast({ message: e?.message || 'Failed to post to GL', type: 'danger' });
     } finally {
       setPostingGL(false);
     }
@@ -813,15 +832,37 @@ export default function BankingPage() {
 
   async function deleteAllTransactions() {
     const isAllAccounts = !selectedAccountId || selectedAccountId === 'all';
-    const label = isAllAccounts ? 'ALL transactions across ALL accounts' : `ALL transactions in ${accounts.find(a => a.id === selectedAccountId)?.name || 'this account'}`;
-    if (!window.confirm(`Delete ${label}? This cannot be undone.`)) return;
+    const label = isAllAccounts
+      ? 'ALL transactions across ALL accounts'
+      : `ALL transactions in ${accounts.find((a) => a.id === selectedAccountId)?.name || 'this account'}`;
+    const dates = transactions.map((t) => String(t.date).slice(0, 10)).sort();
+    const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
+      ? `${dates[0]} to ${dates[dates.length - 1]}`
+      : dates[0] || 'n/a';
+    const total = transactions.reduce((s, t) => s + Number(t.amount || 0), 0);
+    const reconciledCount = transactions.filter((t) => t.status === 'reconciled').length;
+    const summary =
+      `Delete ${label}?\n\n` +
+      `Visible rows: ${transactions.length}\n` +
+      `Date range: ${dateRange}\n` +
+      `Net total (visible): ${moneySigned(total)}\n` +
+      (reconciledCount > 0
+        ? `Reconciled rows: ${reconciledCount} (protected — bulk delete will be blocked unless voided first)\n`
+        : '') +
+      `\nThis cannot be undone.`;
+    if (isAllAccounts || transactions.length > 10) {
+      const typed = window.prompt(`${summary}\n\nType DELETE to confirm:`);
+      if (typed !== 'DELETE') return;
+    } else if (!window.confirm(summary)) {
+      return;
+    }
 
     try {
       const url = isAllAccounts
         ? '/api/transactions?all=true'
         : `/api/transactions?accountId=${selectedAccountId}`;
       const res = await fetchWithTenantHeaders(url, { method: 'DELETE' });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Delete failed');
       setToast({ message: `Deleted ${json.data.deleted} transaction${json.data.deleted !== 1 ? 's' : ''}.`, type: 'success' });
       fetchTransactions();

@@ -113,6 +113,19 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ data: { deleted: 0, message: 'No transactions matched' } });
     }
 
+    const includeReconciled = searchParams.get('includeReconciled') === 'true';
+    const reconciledRows = txns.filter(t => t.status === 'reconciled');
+    if (reconciledRows.length > 0 && !includeReconciled) {
+      return NextResponse.json(
+        {
+          error: `Protected ${reconciledRows.length} reconciled/posted transaction(s) from bulk delete. Void/reverse posted entries individually instead of deleting.`,
+          code: 'RECONCILED_PROTECTED',
+          reconciledCount: reconciledRows.length,
+        },
+        { status: 409 },
+      );
+    }
+
     // Group by account for balance reversal
     const accountBalanceChanges: Record<string, number> = {};
 
