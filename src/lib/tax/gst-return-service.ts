@@ -14,6 +14,12 @@ import { buildGstWorksheet, type GstWorksheet } from './gst-worksheet';
 import { anchorMonthDay, firstFiscalYearOf, fiscalYearRangeContaining, toYmd } from '@/lib/fiscal-year';
 import { TaxPostingError } from './posting-service';
 import { loadUniversalTaxSnapshots } from './universal-snapshot';
+import {
+  computeGstFilingDeadline,
+  evaluateItcControls,
+  type GstFilingDeadline,
+  type ItcControlFinding,
+} from './gst-controls';
 
 const day = (d: Date): string => d.toISOString().slice(0, 10);
 const minor = (n: number): number => Math.round(n * 100);
@@ -81,6 +87,8 @@ export interface GstReturnView {
    * the engine's figures are never recomputed there.
    */
   worksheet: GstWorksheet;
+  deadline: GstFilingDeadline;
+  itcControls: ItcControlFinding[];
 }
 
 async function activeGstRegistration(companyId: string) {
@@ -524,6 +532,16 @@ export async function computeGstReturn(
     ? 'Lines 104/107/110/111 include the simple-path adjustments saved for this period (see Adjustments below). The same amounts flow into a GL simple-path Tax Workpaper for this period.'
     : 'Lines 104/107 adjustments, 110 instalments and 111 rebates are $0 — add them in the Adjustments section below when they apply.');
 
+  const deadline = computeGstFilingDeadline(periodEnd, registration?.filingFrequency ?? null);
+  const itcControls = evaluateItcControls(
+    (result.drillDown['106'] ?? []).map((d) => ({
+      date: d.date,
+      amount: d.amount,
+      description: d.description,
+    })),
+    periodEnd,
+  );
+
   return {
     periodStart,
     periodEnd,
@@ -540,6 +558,8 @@ export async function computeGstReturn(
     lockedFiled,
     notes,
     worksheet,
+    deadline,
+    itcControls,
   };
 }
 

@@ -157,7 +157,10 @@ export default function GstHstReturnPage() {
             <p className="sub mt-1">Working copy of the CRA GST34 return, computed from your general ledger. ITCs are netted here in the return — never in the GL postings.</p>
           </div>
           {data && (
-            <div className="flex flex-wrap items-center gap-2 mt-2 sm:mt-0 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 mt-2 sm:mt-0 shrink-0 print:hidden">
+              <Button variant="secondary" onClick={() => window.print()}>
+                <Download size={14} /> Print / PDF (GST34)
+              </Button>
               <a href={`/api/reports/gst-hst-return?from=${data.periodStart}&to=${data.periodEnd}&format=csv`}>
                 <Button variant="secondary"><Download size={14} /> CSV working copy</Button>
               </a>
@@ -180,9 +183,29 @@ export default function GstHstReturnPage() {
               {data?.registration
                 ? <p className="text-xs text-[var(--text-muted)]">Registration {data.registration.registrationNumber} · {data.registration.filingFrequency} filer</p>
                 : <p className="text-xs text-[var(--text-muted)]">No GST/HST registration on file — period defaults to the fiscal year.</p>}
+              {data?.deadline && !data?.filed && (
+                <Badge variant={data.deadline.overdue ? 'overdue' : 'pending'}>
+                  {data.deadline.overdue
+                    ? `CRA due ${data.deadline.dueDate} (${Math.abs(data.deadline.daysRemaining)}d overdue)`
+                    : `CRA due ${data.deadline.dueDate} (${data.deadline.daysRemaining}d left)`}
+                </Badge>
+              )}
             </div>
           </CardBody>
         </Card>
+
+        {data?.itcControls?.length > 0 && (
+          <Alert variant="warning" className="mb-4">
+            <div className="space-y-1">
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle size={15} /> ITC Audit Controls ({data.itcControls.length} flag{data.itcControls.length === 1 ? '' : 's'})
+              </div>
+              {data.itcControls.slice(0, 5).map((f: any, idx: number) => (
+                <div key={idx} className="text-xs">• {f.reason}</div>
+              ))}
+            </div>
+          </Alert>
+        )}
 
         {(data?.locked || data?.filed) && (
           <Alert variant="success" className="mb-4">
@@ -541,6 +564,9 @@ export default function GstHstReturnPage() {
                   <p className="text-sm text-[var(--text-muted)]">Not yet recorded as filed.</p>
                 )}
               </div>
+              <p className="text-xs text-[var(--text-faint)] mt-3 border-t border-[var(--border)] pt-2">
+                <strong>Prepare-only (Manual CRA NETFILE):</strong> LedgerPro prepares CRA GST34 workpapers (Print/PDF, CSV, and SHA-256 audit package) for manual entry in CRA My Business Account / NETFILE. Direct CRA GST/HST Internet File Transfer (<code>.tax</code> file generation &amp; CRA software certification) is on the certification roadmap.
+              </p>
             </CardBody>
           </Card>
         )}
