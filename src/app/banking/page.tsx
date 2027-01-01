@@ -19,6 +19,7 @@ import {
   Settings2, Clock,
 } from 'lucide-react';
 import {
+  clampPagination,
   filterCategorizableAccounts,
   groupCategorizableAccounts,
 } from '@/lib/banking/categorizable-accounts';
@@ -49,6 +50,7 @@ interface FinancialAccount {
   displayColor: string | null;
   logoInitials: string | null;
   pendingReviewCount: number;
+  transferCount?: number;
   lastImportAt?: string | null;
   lockedThrough?: string | null;
   overdue?: boolean;
@@ -1767,7 +1769,7 @@ export default function BankingPage() {
         {accounts.map((acct) => (
           <div
             key={acct.id}
-            onClick={() => setSelectedAccountId(acct.id)}
+            onClick={() => { setTxPage(1); setSelectedAccountId(acct.id); }}
             className={cn(
               'text-left bg-[var(--surface)] border rounded-2xl p-5 shadow-[var(--shadow-sm)] transition-all cursor-pointer',
               'hover:shadow-[var(--shadow-md)] hover:border-[var(--border-strong)]',
@@ -1836,6 +1838,9 @@ export default function BankingPage() {
                 <Badge variant="pending">{acct.pendingReviewCount} to review</Badge>
               ) : (
                 <Badge variant="paid">Up to date</Badge>
+              )}
+              {(acct.transferCount ?? 0) > 0 && (
+                <Badge variant="draft">{acct.transferCount} transfers</Badge>
               )}
               <span className="text-xs text-[var(--text-muted)] font-mono">
                 {acct.lastReconciledAt
@@ -1998,7 +2003,7 @@ export default function BankingPage() {
             type="text"
             placeholder="Search transactions..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setTxPage(1); setSearch(e.target.value); }}
             className="w-full h-[38px] pl-[34px] pr-3 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] text-sm text-[var(--text-strong)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--border-focus)] focus:shadow-[0_0_0_3px_var(--ring)]"
           />
         </div>
@@ -2011,7 +2016,7 @@ export default function BankingPage() {
             { value: 'all', label: `All (${txSummary.all})` },
           ]}
           value={statusFilter}
-          onChange={setStatusFilter}
+          onChange={(v) => { setTxPage(1); setStatusFilter(v); }}
         />
         <div className="flex-1" />
         {transactions.length > 0 && (
@@ -2024,9 +2029,10 @@ export default function BankingPage() {
           </button>
         )}
         <span className="text-xs text-[var(--text-muted)] whitespace-nowrap font-mono tabular-nums" title="To Review excludes Transfers; To Reconcile = all non-excluded rows not yet bank-reconciled (matches Dashboard)">
-          {txPagination.total > 0
-            ? `Showing ${(txPagination.page - 1) * txPagination.limit + 1}–${Math.min(txPagination.page * txPagination.limit, txPagination.total)} of ${txPagination.total}`
-            : '0 transactions'}
+          {(() => {
+            const p = clampPagination(txPagination.page, txPagination.limit, txPagination.total);
+            return p.total > 0 ? `Showing ${p.start}–${p.end} of ${p.total}` : '0 transactions';
+          })()}
           {txSummary.unreconciled > 0 ? ` · ${txSummary.unreconciled} to reconcile` : ''}
         </span>
       </div>
@@ -2359,10 +2365,12 @@ export default function BankingPage() {
             })
           )}
         </div>
-        {txPagination.total > 0 && (
+        {txPagination.total > 0 && (() => {
+          const p = clampPagination(txPagination.page, txPagination.limit, txPagination.total);
+          return (
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)] text-xs text-[var(--text-muted)]">
             <span className="font-mono tabular-nums">
-              Showing {(txPagination.page - 1) * txPagination.limit + 1}–{Math.min(txPagination.page * txPagination.limit, txPagination.total)} of {txPagination.total}
+              Showing {p.start}–{p.end} of {p.total}
             </span>
             <div className="flex items-center gap-2">
               <label className="flex items-center gap-1.5">
@@ -2380,26 +2388,27 @@ export default function BankingPage() {
               </label>
               <button
                 type="button"
-                disabled={txPage <= 1 || txLoading}
-                onClick={() => setTxPage((p) => Math.max(1, p - 1))}
+                disabled={p.page <= 1 || txLoading}
+                onClick={() => setTxPage((prev) => Math.max(1, prev - 1))}
                 className="h-[28px] px-2.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] disabled:opacity-40"
               >
                 Previous
               </button>
               <span className="font-mono tabular-nums">
-                Page {txPagination.page} of {txPagination.totalPages}
+                Page {p.page} of {p.totalPages}
               </span>
               <button
                 type="button"
-                disabled={txPage >= txPagination.totalPages || txLoading}
-                onClick={() => setTxPage((p) => Math.min(txPagination.totalPages, p + 1))}
+                disabled={p.page >= p.totalPages || txLoading}
+                onClick={() => setTxPage((prev) => Math.min(p.totalPages, prev + 1))}
                 className="h-[28px] px-2.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] disabled:opacity-40"
               >
                 Next
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
         </div>
       </div>
       )}

@@ -48,7 +48,8 @@ describe('P1-2 — Unified banking counts, pagination beyond 100, transfer separ
     const src = read('src/app/banking/page.tsx');
     expect(src).toContain("value: 'toreview', label: `To Review (${txSummary.uncategorized})`");
     expect(src).toContain("value: 'transfer', label: `Transfers (${txSummary.transfers})`");
-    expect(src).toContain('Page {txPagination.page} of {txPagination.totalPages}');
+    expect(src).toContain('Page {p.page} of {p.totalPages}');
+    expect(src).toContain('clampPagination');
     expect(src).toContain('filterCategorizableAccounts');
   });
 
