@@ -372,7 +372,11 @@ export default function GstHstReturnPage() {
                 The tie-outs an auditor asks for first, computed from the saved figures. Differences are shown, never absorbed — a “review” or “difference” badge means the books and the return disagree by the amount shown.
               </p>
               <div className="space-y-3 mb-4">
-                {worksheet.reconciliations.map((check: any) => (
+                {worksheet.reconciliations.map((check: any) => {
+                  const drillItems: any[] = Array.isArray(check.drillItems) ? check.drillItems : [];
+                  const checkKey = `rec:${check.id}`;
+                  const isCheckExpanded = openLine === checkKey;
+                  return (
                   <div key={check.id} className="border border-[var(--border)] rounded-md p-3">
                     <div className="flex items-center gap-2 mb-1">
                       <span className="text-sm font-semibold">{check.label}</span>
@@ -382,16 +386,64 @@ export default function GstHstReturnPage() {
                       {check.status === 'fail' && <Badge variant="overdue">Difference</Badge>}
                     </div>
                     <p className="text-xs text-[var(--text-muted)] mb-2">{check.detail}</p>
-                    <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs">
                       {check.figures.map((f: any) => (
                         <span key={f.label}>{f.label}: <span className="font-mono tabular-nums">{money(f.amount)}</span></span>
                       ))}
                       {check.difference != null && (
                         <span>Difference: <span className="font-mono tabular-nums">{money(check.difference)}</span></span>
                       )}
+                      {drillItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setOpenLine(isCheckExpanded ? null : checkKey)}
+                          className="ml-auto text-xs font-medium text-[var(--primary)] hover:underline"
+                        >
+                          {isCheckExpanded ? 'Hide detail' : `Show document & GL detail (${drillItems.length})`}
+                        </button>
+                      )}
                     </div>
+                    {isCheckExpanded && drillItems.length > 0 && (
+                      <div className="mt-3 pt-3 border-t border-[var(--border)] overflow-x-auto">
+                        <table className="w-full text-xs min-w-[640px]">
+                          <thead>
+                            <tr className="text-left text-[var(--text-faint)]">
+                              <th className="py-1 pr-2">Date</th>
+                              <th className="py-1 pr-2">Source / Description</th>
+                              <th className="py-1 pr-2">Tax Code</th>
+                              <th className="py-1 pr-2 text-right">Taxable Base</th>
+                              <th className="py-1 pr-2 text-right">GST / ITC</th>
+                              <th className="py-1 pr-2">Status</th>
+                              <th className="py-1">Reason</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {drillItems.map((item: any) => (
+                              <tr key={item.id} className="border-t border-[var(--border)]">
+                                <td className="py-1.5 pr-2 font-mono whitespace-nowrap">{item.date}</td>
+                                <td className="py-1.5 pr-2">{item.description || item.source}</td>
+                                <td className="py-1.5 pr-2 font-mono whitespace-nowrap">{item.taxCode}</td>
+                                <td className="py-1.5 pr-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {item.taxableBase != null ? money(item.taxableBase) : '—'}
+                                </td>
+                                <td className="py-1.5 pr-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {money(item.taxAmount)}
+                                </td>
+                                <td className="py-1.5 pr-2 whitespace-nowrap">
+                                  {item.status === 'included' && <Badge variant="paid">Included</Badge>}
+                                  {item.status === 'gl_only' && <Badge variant="pending">GL only</Badge>}
+                                  {item.status === 'excluded' && <Badge variant="draft">Excluded</Badge>}
+                                </td>
+                                <td className="py-1.5 text-[var(--text-muted)]">{item.reason}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
               <h4 className="text-sm font-semibold mb-1">Control account continuity</h4>
               <table className="w-full text-xs">

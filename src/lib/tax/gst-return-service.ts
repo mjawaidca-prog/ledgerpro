@@ -355,9 +355,24 @@ export async function computeGstReturn(
   // lines 103/106. Best-effort: when the snapshot delegate is
   // unavailable or the read fails, the worksheet reports the lines as
   // not corroborated instead of failing the whole return view.
-  let engineDetail: { outputTax: number; recoverableTax: number; snapshotCount: number } | null = null;
+  let engineDetail: {
+    outputTax: number;
+    recoverableTax: number;
+    snapshotCount: number;
+    documents: import('./gst-worksheet').GstEngineDocument[];
+  } | null = null;
   try {
-    type SnapshotRow = { direction: string; components: { outputTaxHome: unknown; recoverableTaxHome: unknown }[] };
+    type SnapshotRow = {
+      id?: string;
+      taxPointDate?: Date;
+      direction: string;
+      treatment?: string;
+      netHome?: unknown;
+      invoiceLineItemId?: string | null;
+      billLineItemId?: string | null;
+      taxCodeVersion?: { taxCode?: { code?: string | null } | null } | null;
+      components: { type?: string; authority?: string; outputTaxHome: unknown; recoverableTaxHome: unknown }[];
+    };
     const snapshotDelegate = (db as unknown as {
       documentLineTaxSnapshot?: { findMany: (args: unknown) => Promise<SnapshotRow[]> };
     }).documentLineTaxSnapshot;
@@ -365,25 +380,62 @@ export async function computeGstReturn(
       const rows = await snapshotDelegate.findMany({
         where: { companyId, taxPointDate: { gte: start, lt: endExclusive } },
         include: {
+          taxCodeVersion: { select: { taxCode: { select: { code: true } } } },
           components: {
-            where: { type: { in: ['gst', 'hst'] }, authority: 'cra' },
-            select: { outputTaxHome: true, recoverableTaxHome: true },
+            select: { type: true, authority: true, outputTaxHome: true, recoverableTaxHome: true },
           },
         },
+        orderBy: [{ taxPointDate: 'asc' }, { id: 'asc' }],
       });
       let outputMinor = 0;
       let recoverableMinor = 0;
       let snapshotCount = 0;
+      const documents: import('./gst-worksheet').GstEngineDocument[] = [];
       for (const row of rows) {
-        if (!row.components?.length) continue;
-        snapshotCount += 1;
-        for (const c of row.components) {
-          if (row.direction === 'sale') outputMinor += minor(Number(c.outputTaxHome) || 0);
-          if (row.direction === 'purchase') recoverableMinor += minor(Number(c.recoverableTaxHome) || 0);
+        const craComponents = (row.components ?? []).filter(
+          (c) => (!c.authority || c.authority === 'cra') && (!c.type || c.type === 'gst' || c.type === 'hst'),
+        );
+        const dir = row.direction === 'sale' ? 'sale' : 'purchase';
+        const rowTaxMinor = craComponents.reduce(
+          (s, c) => s + minor(Number(dir === 'sale' ? c.outputTaxHome : c.recoverableTaxHome) || 0),
+          0,
+        );
+        const included = craComponents.length > 0;
+        if (included) {
+          snapshotCount += 1;
+          if (dir === 'sale') outputMinor += rowTaxMinor;
+          else recoverableMinor += rowTaxMinor;
         }
+        const source = row.invoiceLineItemId
+          ? `Invoice line (${row.invoiceLineItemId.slice(-6)})`
+          : row.billLineItemId
+            ? `Bill line (${row.billLineItemId.slice(-6)})`
+            : dir === 'sale'
+              ? 'Sales document'
+              : 'Purchase document';
+        const taxCode = row.taxCodeVersion?.taxCode?.code || (row.treatment ? String(row.treatment).toUpperCase() : 'UNSPECIFIED');
+        documents.push({
+          id: row.id || `${dir}-${documents.length}`,
+          date: row.taxPointDate ? day(row.taxPointDate) : periodStart,
+          direction: dir,
+          source,
+          taxCode,
+          treatment: String(row.treatment ?? 'taxable'),
+          taxableBase: Number(row.netHome) || 0,
+          taxAmount: major(rowTaxMinor),
+          included,
+          reason: included
+            ? 'Included — CRA GST/HST document tax snapshot'
+            : `Excluded — ${row.treatment || 'non-CRA / no GST/HST component'}`,
+        });
       }
-      if (snapshotCount > 0) {
-        engineDetail = { outputTax: major(outputMinor), recoverableTax: major(recoverableMinor), snapshotCount };
+      if (snapshotCount > 0 || documents.length > 0) {
+        engineDetail = {
+          outputTax: major(outputMinor),
+          recoverableTax: major(recoverableMinor),
+          snapshotCount,
+          documents,
+        };
       }
     }
   } catch {

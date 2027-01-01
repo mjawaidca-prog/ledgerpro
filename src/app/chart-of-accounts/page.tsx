@@ -399,7 +399,8 @@ export default function ChartOfAccountsPage() {
         {typeOrder.map((type) => {
           const val = summary[summaryKey[type]];
           const allInType = grouped[type] || [];
-          const subCount = allInType.filter((a) => Boolean(a.parentCode)).length;
+          const topLevelCount = allInType.filter((a) => !a.parentCode).length;
+          const subCount = allInType.length - topLevelCount;
           const colorMap: Record<string, { bg: string; text: string }> = {
             asset: { bg: 'bg-[var(--success-soft)]', text: 'text-[var(--success)]' },
             liability: { bg: 'bg-[var(--warning-soft)]', text: 'text-[var(--warning)]' },
@@ -417,8 +418,9 @@ export default function ChartOfAccountsPage() {
               {/* Phase 0.1: signed — matches Balance Sheet signed totals. */}
               <div className={cn('font-mono tabular-nums text-xl font-bold', cm.text)}>{moneySigned(val)}</div>
               <div className="text-xs text-[var(--text-muted)] mt-1">
-                {allInType.length} account{allInType.length === 1 ? '' : 's'}
-                {subCount > 0 ? ` (${subCount} sub)` : ''}
+                {subCount > 0
+                  ? `${allInType.length} total (${topLevelCount} top-level, ${subCount} sub)`
+                  : `${allInType.length} account${allInType.length === 1 ? '' : 's'}`}
               </div>
             </div>
           );
@@ -462,6 +464,7 @@ export default function ChartOfAccountsPage() {
           const isExpanded = expandedGroups.has(type);
           const typeTotal = summary[summaryKey[type]];
           const parentEntries = entries.filter(a => !a.parentCode);
+          const sectionSubCount = entries.length - parentEntries.length;
 
           return (
             <div key={type} className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] overflow-hidden">
@@ -471,7 +474,11 @@ export default function ChartOfAccountsPage() {
               >
                 {isExpanded ? <ChevronDown size={18} className="text-[var(--text-muted)]" /> : <ChevronRight size={18} className="text-[var(--text-muted)]" />}
                 <span className="text-sm font-semibold text-[var(--text-strong)]">{typeLabels[type]}</span>
-                <span className="text-xs text-[var(--text-muted)] font-mono">{parentEntries.length} accounts</span>
+                <span className="text-xs text-[var(--text-muted)] font-mono">
+                  {sectionSubCount > 0
+                    ? `${entries.length} total (${parentEntries.length} top-level, ${sectionSubCount} sub)`
+                    : `${entries.length} account${entries.length === 1 ? '' : 's'}`}
+                </span>
                 <div className="flex-1" />
                 <span className={cn(
                   'font-mono tabular-nums text-sm font-semibold',
