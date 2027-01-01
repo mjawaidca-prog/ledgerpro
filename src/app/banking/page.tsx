@@ -24,9 +24,12 @@ import {
   groupCategorizableAccounts,
 } from '@/lib/banking/categorizable-accounts';
 import {
+  assessTaxSetupCompleteness,
   BANKING_TAX_PRESETS,
   buildBankingTaxStamp,
   getBankingTaxPreset,
+  suggestDefaultTaxCode,
+  type TaxSetupCompleteness,
 } from '@/lib/banking/tax-presets';
 
 // ─── Types ───
@@ -377,9 +380,17 @@ export default function BankingPage() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [pendingCategoryByTx, setPendingCategoryByTx] = useState<Record<string, string>>({});
   const [pendingTaxByTx, setPendingTaxByTx] = useState<Record<string, string>>({});
+  const [pendingRecoveryByTx, setPendingRecoveryByTx] = useState<Record<string, number>>({});
+  const [taxSetupInfo, setTaxSetupInfo] = useState<{
+    completeness: TaxSetupCompleteness;
+    province: string | null;
+    hasActiveRegistration: boolean;
+  } | null>(null);
   const [lastCategorized, setLastCategorized] = useState<{ txId: string; label: string; categoryLabel: string } | null>(null);
   const [bulkCategoryCode, setBulkCategoryCode] = useState('');
   const [bulkTaxCode, setBulkTaxCode] = useState('');
+  const [bulkTaxInclusive, setBulkTaxInclusive] = useState(true);
+  const [bulkRecoveryPercent, setBulkRecoveryPercent] = useState(100);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [reminder, setReminder] = useState<{ cadence: string; dayOfMonth: number | null; dayOfWeek: number | null; accountIds: string[]; nextRunAt: string } | null>(null);
   const [reminderOpen, setReminderOpen] = useState(false);
@@ -690,9 +701,44 @@ export default function BankingPage() {
     }
   }, [activeCompanyId, activeUserId]);
 
+  const fetchTaxSetup = useCallback(async () => {
+    try {
+      const [taxRes, compRes] = await Promise.all([
+        fetchWithTenantHeaders('/api/tax/setup'),
+        fetchWithTenantHeaders('/api/companies'),
+      ]);
+      const taxJson = await taxRes.json().catch(() => ({}));
+      const compJson = await compRes.json().catch(() => ({}));
+      const d = taxJson?.data;
+      const companies = Array.isArray(compJson?.data) ? compJson.data : [];
+      const activeComp = companies.find((c: any) => c.id === (compJson?.activeCompanyId || activeCompanyId)) || companies[0];
+      const activeReg = Array.isArray(d?.registrations)
+        ? d.registrations.find((r: any) => r.regime === 'gst_hst' && r.active) || d.registrations[0]
+        : null;
+      const cfg = d?.configuration;
+      const completeness = assessTaxSetupCompleteness({
+        registrationNumber: activeReg?.registrationNumber ?? null,
+        gstNumber: activeComp?.gstNumber ?? null,
+        province: activeReg?.province ?? activeComp?.province ?? null,
+        filingFrequency: activeReg?.filingFrequency ?? null,
+        fiscalYearStart: activeComp?.fiscalYearStart ?? null,
+        validFrom: activeReg?.validFrom ?? null,
+        outputAccountMapped: Boolean(cfg?.gstHstOutputAccount?.id || cfg?.gstHstOutputAccountId),
+        recoverableAccountMapped: Boolean(cfg?.gstHstRecoverableAccount?.id || cfg?.gstHstRecoverableAccountId),
+      });
+      setTaxSetupInfo({
+        completeness,
+        province: activeReg?.province ?? activeComp?.province ?? null,
+        hasActiveRegistration: Boolean(activeReg || activeComp?.gstNumber),
+      });
+    } catch {
+      // non-fatal
+    }
+  }, [activeCompanyId, activeUserId]);
+
   useEffect(() => {
-    Promise.all([fetchAccounts(), fetchChartAccounts(), fetchTransfers()]).finally(() => setLoading(false));
-  }, [fetchAccounts, fetchChartAccounts, fetchTransfers]);
+    Promise.all([fetchAccounts(), fetchChartAccounts(), fetchTransfers(), fetchTaxSetup()]).finally(() => setLoading(false));
+  }, [fetchAccounts, fetchChartAccounts, fetchTransfers, fetchTaxSetup]);
 
   useEffect(() => {
     fetchTransactions();
@@ -702,6 +748,7 @@ export default function BankingPage() {
   useEffect(() => {
     setPendingCategoryByTx({});
     setPendingTaxByTx({});
+    setPendingRecoveryByTx({});
     setTxPage(1);
   }, [selectedAccountId, statusFilter, search, activeCompanyId]);
 
@@ -713,6 +760,9 @@ export default function BankingPage() {
     accountLabel: string;
     ids: string[];
     count: number;
+    missingTaxCount: number;
+    allowBlankTax: boolean;
+    overrideReason: string;
     dateRange: string;
     netTotal: number;
     error: string | null;
@@ -819,6 +869,9 @@ export default function BankingPage() {
       accountLabel,
       ids: [],
       count: 0,
+      missingTaxCount: 0,
+      allowBlankTax: false,
+      overrideReason: '',
       dateRange: '—',
       netTotal: 0,
       error: null,
@@ -835,11 +888,21 @@ export default function BankingPage() {
         ? `${dates[0]} to ${dates[dates.length - 1]}`
         : dates[0] || '—';
       const netTotal = rows.reduce((s, t) => s + Number(t.amount || 0), 0);
+      const missingTaxCount = rows.filter((t) => {
+        const coaMatch = t.category ? chartAccounts.find((c) => c.id === t.category?.id || c.code === t.category?.code) : null;
+        if (coaMatch && coaMatch.type !== 'income' && coaMatch.type !== 'expense') return false;
+        const splitsArr = (t as any).splits;
+        const hasSplitsTax = Array.isArray(splitsArr) && splitsArr.some((s: any) => Boolean(s?.taxCode || s?.taxProvince));
+        return !t.taxCode && !hasSplitsTax;
+      }).length;
       setPostGlModal({
         loading: false,
         accountLabel,
         ids: rows.map((t) => t.id),
         count: rows.length,
+        missingTaxCount,
+        allowBlankTax: false,
+        overrideReason: '',
         dateRange,
         netTotal,
         error: null,
@@ -851,12 +914,17 @@ export default function BankingPage() {
 
   async function confirmPostToGL() {
     if (!postGlModal || postGlModal.ids.length === 0) return;
+    if (postGlModal.missingTaxCount > 0 && !postGlModal.allowBlankTax) return;
     setPostingGL(true);
     try {
       const res = await fetchWithTenantHeaders('/api/transactions/post-gl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transactionIds: postGlModal.ids }),
+        body: JSON.stringify({
+          transactionIds: postGlModal.ids,
+          allowBlankTax: postGlModal.allowBlankTax,
+          blankTaxOverrideReason: postGlModal.overrideReason || undefined,
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Failed to post to GL');
@@ -877,11 +945,16 @@ export default function BankingPage() {
       return;
     }
     const taxCode = pendingTaxByTx[txId] ?? '';
+    const recoveryPercent = pendingRecoveryByTx[txId];
     try {
       const res = await fetchWithTenantHeaders(`/api/transactions/${txId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ categoryId, taxCode: taxCode || null }),
+        body: JSON.stringify({
+          categoryId,
+          taxCode: taxCode || null,
+          recoveryPercent: recoveryPercent !== undefined ? recoveryPercent : undefined,
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Failed to categorize');
@@ -896,6 +969,11 @@ export default function BankingPage() {
         return next;
       });
       setPendingTaxByTx((prev) => {
+        const next = { ...prev };
+        delete next[txId];
+        return next;
+      });
+      setPendingRecoveryByTx((prev) => {
         const next = { ...prev };
         delete next[txId];
         return next;
@@ -953,7 +1031,13 @@ export default function BankingPage() {
     try {
       const url = kind === 'categorize' ? '/api/bank-transactions/bulk-categorize' : '/api/bank-transactions/bulk-status';
       const payload = kind === 'categorize'
-        ? { transactionIds: ids, categoryCode: bulkCategoryCode, taxCode: bulkTaxCode || null }
+        ? {
+            transactionIds: ids,
+            categoryCode: bulkCategoryCode,
+            taxCode: bulkTaxCode || null,
+            taxInclusive: bulkTaxInclusive,
+            recoveryPercent: bulkRecoveryPercent,
+          }
         : { transactionIds: ids, action: kind };
       const res = await fetchWithTenantHeaders(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -1767,6 +1851,26 @@ export default function BankingPage() {
         )}
       </div>
 
+      {taxSetupInfo && !taxSetupInfo.completeness.complete && (
+        <Alert variant="warning" className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>Tax Setup incomplete:</strong> Missing{' '}
+              {taxSetupInfo.completeness.missingFields.slice(0, 3).join(', ')}
+              {taxSetupInfo.completeness.missingFields.length > 3 ? ` (+${taxSetupInfo.completeness.missingFields.length - 3} more)` : ''}.
+              Configure BN/RT, province, and tax accounts before posting taxable revenue or expenses.
+            </div>
+            <button
+              type="button"
+              onClick={() => router.push('/settings/tax')}
+              className="text-xs font-semibold underline underline-offset-2 whitespace-nowrap"
+            >
+              Open Tax Setup →
+            </button>
+          </div>
+        </Alert>
+      )}
+
       {/* Account cards */}
       <div className="grid grid-cols-2 gap-4 mb-6 max-[900px]:grid-cols-1">
         {accounts.map((acct) => (
@@ -2110,13 +2214,42 @@ export default function BankingPage() {
             <select
               aria-label="Bulk GST / Tax code"
               value={bulkTaxCode}
-              onChange={(e) => setBulkTaxCode(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setBulkTaxCode(next);
+                const preset = getBankingTaxPreset(next);
+                if (preset && !preset.recoverable) setBulkRecoveryPercent(0);
+                else if (preset && preset.recoverable && bulkRecoveryPercent === 0) setBulkRecoveryPercent(100);
+              }}
               className="h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)]"
             >
               {BANKING_TAX_PRESETS.map((p) => (
                 <option key={p.code || 'none'} value={p.code}>{p.label}</option>
               ))}
             </select>
+            {bulkTaxCode && getBankingTaxPreset(bulkTaxCode)?.treatment === 'taxable' && (
+              <>
+                <select
+                  aria-label="Bulk tax inclusive or exclusive"
+                  value={bulkTaxInclusive ? 'inclusive' : 'exclusive'}
+                  onChange={(e) => setBulkTaxInclusive(e.target.value === 'inclusive')}
+                  className="h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)]"
+                >
+                  <option value="inclusive">Tax incl.</option>
+                  <option value="exclusive">Tax excl.</option>
+                </select>
+                <select
+                  aria-label="Bulk ITC recovery percent"
+                  value={bulkRecoveryPercent}
+                  onChange={(e) => setBulkRecoveryPercent(Number(e.target.value))}
+                  className="h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)]"
+                >
+                  <option value={100}>100% ITC</option>
+                  <option value={50}>50% Meals ITC</option>
+                  <option value={0}>0% Non-recoverable</option>
+                </select>
+              </>
+            )}
             <button disabled={bulkBusy} onClick={() => bulkAction('categorize')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Categorize all</button>
             <button disabled={bulkBusy} onClick={() => bulkAction('exclude')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Exclude all</button>
             <button disabled={bulkBusy} onClick={() => bulkAction('restore')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Restore all</button>
@@ -2189,6 +2322,22 @@ export default function BankingPage() {
                                 }
                                 return { ...prev, [tx.id]: value };
                               });
+                              if (value) {
+                                const selectedCoa = categorizableAccounts.find((c) => c.id === value);
+                                if (selectedCoa) {
+                                  const suggested = suggestDefaultTaxCode({
+                                    companyProvince: taxSetupInfo?.province ?? null,
+                                    hasActiveRegistration: Boolean(taxSetupInfo?.hasActiveRegistration),
+                                    accountCode: selectedCoa.code,
+                                    accountName: selectedCoa.name,
+                                    accountType: selectedCoa.type,
+                                    detailType: selectedCoa.detailType ?? null,
+                                    description: tx.merchant || tx.description,
+                                  });
+                                  setPendingTaxByTx((prev) => (prev[tx.id] ? prev : { ...prev, [tx.id]: suggested.taxCode }));
+                                  setPendingRecoveryByTx((prev) => (prev[tx.id] !== undefined ? prev : { ...prev, [tx.id]: suggested.recoveryPercent }));
+                                }
+                              }
                             }}
                           >
                             <option value="">Categorize...</option>
@@ -2652,9 +2801,40 @@ export default function BankingPage() {
                     No categorized transactions are ready to post for this scope. Categorize and accept transactions first.
                   </p>
                 ) : (
-                  <p className="text-sm text-[var(--text-muted)]">
-                    Only the <strong>{postGlModal.count}</strong> categorized transaction{postGlModal.count === 1 ? '' : 's'} above will be posted to the General Ledger. Uncategorized (To Review) rows will not be posted.
-                  </p>
+                  <>
+                    <p className="text-sm text-[var(--text-muted)]">
+                      Only the <strong>{postGlModal.count}</strong> categorized transaction{postGlModal.count === 1 ? '' : 's'} above will be posted to the General Ledger. Uncategorized (To Review) rows will not be posted.
+                    </p>
+                    {postGlModal.missingTaxCount > 0 && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs">
+                        <div className="font-semibold text-amber-800 dark:text-amber-200">
+                          {postGlModal.missingTaxCount} operating revenue/expense row{postGlModal.missingTaxCount === 1 ? ' has' : 's have'} no Tax Code selected.
+                        </div>
+                        <p className="text-[var(--text-muted)]">
+                          Posting without a Tax Code skips GST/HST &amp; ITC splits. Go back to select GST/HST (or Exempt / Zero-rated / Out of scope), or confirm an explicit override below.
+                        </p>
+                        <label htmlFor="post-gl-blank-tax-override" className="flex items-start gap-2 cursor-pointer text-[var(--text-strong)]">
+                          <input
+                            id="post-gl-blank-tax-override"
+                            type="checkbox"
+                            checked={postGlModal.allowBlankTax}
+                            onChange={(e) => setPostGlModal((prev) => prev ? { ...prev, allowBlankTax: e.target.checked } : null)}
+                            className="mt-0.5 shrink-0"
+                          />
+                          <span>Override: post {postGlModal.missingTaxCount} row(s) without a Tax Code (logged in Audit Log)</span>
+                        </label>
+                        {postGlModal.allowBlankTax && (
+                          <input
+                            type="text"
+                            placeholder="Reason for posting without tax code (optional)"
+                            value={postGlModal.overrideReason}
+                            onChange={(e) => setPostGlModal((prev) => prev ? { ...prev, overrideReason: e.target.value } : null)}
+                            className="input text-xs"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -2674,7 +2854,7 @@ export default function BankingPage() {
               </button>
               <button
                 type="button"
-                disabled={postingGL || postGlModal.loading || postGlModal.count === 0}
+                disabled={postingGL || postGlModal.loading || postGlModal.count === 0 || (postGlModal.missingTaxCount > 0 && !postGlModal.allowBlankTax)}
                 onClick={confirmPostToGL}
                 className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
               >
