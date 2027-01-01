@@ -12,7 +12,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     if (error) return error;
 
     const body = await req.json();
-    const { categoryId, status, matchRef, taxCode } = body;
+    const { categoryId, status, matchRef, taxCode, taxInclusive, recoveryPercent } = body;
 
     const existing = await db.transaction.findUnique({ where: { id: params.id, companyId } });
     if (!existing) return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
@@ -65,6 +65,8 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         taxCode: typeof taxCode === 'string' ? taxCode : null,
         categoryCode: codeForTax,
         amount: Number(existing.amount),
+        taxInclusive: typeof taxInclusive === 'boolean' ? taxInclusive : undefined,
+        recoveryPercent: recoveryPercent !== undefined && recoveryPercent !== null ? Number(recoveryPercent) : undefined,
       });
       updateData.taxCode = stamp.taxCode;
       updateData.taxRate = stamp.taxRate;

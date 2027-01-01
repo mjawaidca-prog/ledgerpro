@@ -187,7 +187,7 @@ describe('journal POST route — filed lock', () => {
     const res = await journalPOST(req({
       entryDate: '2026-11-15', description: 'GST on November sale',
       lines: [
-        { glAccountCode: '2300', debit: 0, credit: 50 },
+        { glAccountCode: '2300', debit: 0, credit: 50, taxDetail: { taxCode: 'GST5', taxableBase: 1000 } },
         { glAccountCode: '4000', debit: 50, credit: 0 },
       ],
     }));

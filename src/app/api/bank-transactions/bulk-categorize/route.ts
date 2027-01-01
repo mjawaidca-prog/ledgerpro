@@ -22,6 +22,8 @@ export async function POST(req: NextRequest) {
     const ids: string[] = Array.isArray(body.transactionIds) ? body.transactionIds.map(String) : [];
     const categoryCode = typeof body.categoryCode === 'string' ? body.categoryCode : '';
     const taxCode = typeof body.taxCode === 'string' ? body.taxCode.trim() : '';
+    const taxInclusive = typeof body.taxInclusive === 'boolean' ? body.taxInclusive : undefined;
+    const recoveryPercent = body.recoveryPercent !== undefined && body.recoveryPercent !== null ? Number(body.recoveryPercent) : undefined;
     if (!ids.length) return NextResponse.json({ error: 'No transaction IDs provided.' }, { status: 400 });
     if (!categoryCode) return NextResponse.json({ error: 'A category is required.' }, { status: 400 });
 
@@ -58,6 +60,8 @@ export async function POST(req: NextRequest) {
               taxCode,
               categoryCode: coa.code,
               amount: Number(row.amount),
+              taxInclusive,
+              recoveryPercent,
             });
             return db.transaction.update({
               where: { id: row.id },

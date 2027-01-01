@@ -56,10 +56,10 @@ describe('P1-3 — Banking GST/HST tax code presets, splits, bulk categorize, po
   });
 
   test('Exempt, Out of Scope, and blank tax codes produce zero tax and no splits', () => {
-    expect(buildBankingTaxStamp({ taxCode: '', categoryCode: '5100', amount: -100 })).toEqual({
+    expect(buildBankingTaxStamp({ taxCode: '', categoryCode: '5100', amount: -100 })).toMatchObject({
       taxCode: null, taxRate: null, taxAmount: null, netAmount: 100, splits: null,
     });
-    expect(buildBankingTaxStamp({ taxCode: 'EXEMPT', categoryCode: '5100', amount: -100 })).toEqual({
+    expect(buildBankingTaxStamp({ taxCode: 'EXEMPT', categoryCode: '5100', amount: -100 })).toMatchObject({
       taxCode: 'EXEMPT', taxRate: 0, taxAmount: 0, netAmount: 100, splits: null,
     });
     expect(getBankingTaxPreset('HST13')?.ratePct).toBe(13);

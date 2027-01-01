@@ -13,6 +13,8 @@ import { postJournalEntry, postTransactionToLedger } from '@/lib/journal';
 import { assertReviewedBankTaxAdapter } from '@/lib/tax/bank-adapter';
 import { ensureSimpleTaxAccounts } from '@/lib/tax/accounts';
 import { assertNoFiledLock } from '@/lib/tax/filed-lock';
+import { recordTaxSnapshots, type UniversalTaxSnapshotPayload, type UniversalTaxSourceKind } from '@/lib/tax/universal-snapshot';
+import { getBankingTaxPreset } from './tax-presets';
 
 export interface BankRow {
   id: string;
@@ -35,7 +37,13 @@ export interface BankRow {
  * buildPostingLines; otherwise the existing postTransactionToLedger path.
  * Returns the created journal entry id.
  */
-export async function postBankRow(opts: { row: BankRow; companyId: string; homeCurrency: string }): Promise<string> {
+export async function postBankRow(opts: {
+  row: BankRow;
+  companyId: string;
+  homeCurrency: string;
+  userId?: string | null;
+  sourceKind?: UniversalTaxSourceKind;
+}): Promise<string> {
   const { row, companyId, homeCurrency } = opts;
 
   const reviewedTaxEnabled = Boolean((await db.companyTaxConfiguration.findUnique({ where: { companyId }, select: { enabled: true } }))?.enabled);
@@ -117,6 +125,40 @@ export async function postBankRow(opts: { row: BankRow; companyId: string; homeC
       },
       companyId
     );
+
+    const rateMult = fxRate ?? 1;
+    const snapshots: UniversalTaxSnapshotPayload[] = computed
+      .filter((c) => Boolean(c.taxCode) || c.taxAmount > 0)
+      .map((c) => {
+        const preset = getBankingTaxPreset(c.taxCode);
+        const recPct = c.taxRecoveryPercent ?? (c.taxRecoverable === false ? 0 : 100);
+        const recoverableTax = direction === 'out' ? round2((c.tax.recoverableGstHst + c.tax.recoverableQst) * rateMult) : 0;
+        const nonrecoverableTax = direction === 'out' ? round2(c.tax.nonrecoverable * rateMult) : 0;
+        const taxAmount = direction === 'in'
+          ? round2((c.tax.outputGstHst + c.tax.outputQst + c.tax.outputPstRst) * rateMult)
+          : round2(c.taxAmount * rateMult);
+        return {
+          version: 1,
+          sourceKind: opts.sourceKind ?? 'bank_row',
+          sourceId: row.id,
+          entryId: entry.id,
+          date: row.date.toISOString().slice(0, 10),
+          direction: direction === 'in' ? 'sale' : 'purchase',
+          description: c.memo || row.description,
+          taxCode: c.taxCode || (c.taxProvince ? `TAX_${c.taxProvince}` : 'TAX'),
+          treatment: preset?.treatment && preset.treatment !== 'unset' ? preset.treatment : 'taxable',
+          priceMode: c.taxInclusive ? 'inclusive' : 'exclusive',
+          province: c.taxProvince ?? preset?.province ?? null,
+          taxableBase: round2(c.net * rateMult),
+          rate: preset?.ratePct ?? Number(c.taxRate ?? 0),
+          taxAmount,
+          recoverableTax,
+          nonrecoverableTax,
+          recoveryPercent: recPct,
+          reviewed: false,
+        };
+      });
+    await recordTaxSnapshots({ companyId, userId: opts.userId ?? null, snapshots });
 
     await db.transaction.update({
       where: { id: row.id },
