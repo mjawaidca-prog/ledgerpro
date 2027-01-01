@@ -204,8 +204,11 @@ export default function ProfitLossPage() {
     try {
       const params = new URLSearchParams({ startDate, endDate, compare: compareMode });
       const res = await fetch(`/api/reports/profit-loss?${params.toString()}`);
-      if (!res.ok) throw new Error('Failed to load report');
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || `Failed to load Profit & Loss (HTTP ${res.status})`);
+      if (!json?.data?.sections?.income || !json?.data?.sections?.operatingExpenses || !json?.data?.sections?.netIncome) {
+        throw new Error('Profit & Loss returned an incomplete response.');
+      }
       setData(json.data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
@@ -227,9 +230,10 @@ export default function ProfitLossPage() {
 
   const periodLabel = data?.period?.label || `${startDate} – ${endDate}`;
   const currency = data?.currency || 'USD';
-  const generatedAt = data?.generatedAt
-    ? format(new Date(data.generatedAt), 'MMM d, yyyy')
-    : format(now, 'MMM d, yyyy');
+  const genAtDate = data?.generatedAt ? new Date(data.generatedAt) : now;
+  const generatedAt = Number.isNaN(genAtDate.getTime())
+    ? format(now, 'MMM d, yyyy')
+    : format(genAtDate, 'MMM d, yyyy');
 
   return (
     <AppShell>
@@ -512,7 +516,7 @@ export default function ProfitLossPage() {
                   <td className="py-3.5 text-base font-bold text-[var(--text-strong)] pl-2">
                     Gross profit
                     <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5">
-                      {data.sections.grossProfit.marginPct.toFixed(1)}% margin
+                      {(Number.isFinite(data.sections.grossProfit.marginPct) ? data.sections.grossProfit.marginPct : 0).toFixed(1)}% margin
                     </span>
                   </td>
                   <td className="py-3.5 text-base font-mono font-bold tabular-nums text-right text-[var(--text-strong)]">{moneySigned(data.sections.grossProfit.amount)}</td>
@@ -547,7 +551,7 @@ export default function ProfitLossPage() {
                   <td className="py-3.5 text-base font-bold text-[var(--text-strong)] pl-2">
                     Net income
                     <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5">
-                      {data.sections.netIncome.marginPct.toFixed(1)}% net margin
+                      {(Number.isFinite(data.sections.netIncome.marginPct) ? data.sections.netIncome.marginPct : 0).toFixed(1)}% net margin
                     </span>
                   </td>
                   <td className={cn(

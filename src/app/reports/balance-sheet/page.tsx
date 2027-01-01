@@ -105,9 +105,13 @@ export default function BalanceSheetPage() {
     setLoading(true); setError(null);
     try {
       const res = await fetch(`/api/reports/balance-sheet?asOf=${asOf}&compare=${compareMode}`);
-      if (!res.ok) throw new Error('Failed');
-      setData((await res.json()).data);
-    } catch (err: any) { setError(err.message); }
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || `Failed to load Balance Sheet (HTTP ${res.status})`);
+      if (!json?.data?.sections?.assets || !json?.data?.sections?.liabilities || !json?.data?.sections?.equity) {
+        throw new Error('Balance Sheet returned an incomplete response.');
+      }
+      setData(json.data);
+    } catch (err: any) { setError(err?.message || 'Failed to load Balance Sheet'); }
     finally { setLoading(false); }
   }, [asOf, compareMode]);
 
@@ -116,7 +120,8 @@ export default function BalanceSheetPage() {
   const hasComparison = compareMode !== 'none' && !!data?.comparisonLabel;
   const periodLabel = data?.period?.label || asOf;
   const currency = data?.currency || 'USD';
-  const genAt = data?.generatedAt ? format(new Date(data.generatedAt), 'MMM d, yyyy') : format(now, 'MMM d, yyyy');
+  const genAtDate = data?.generatedAt ? new Date(data.generatedAt) : now;
+  const genAt = Number.isNaN(genAtDate.getTime()) ? format(now, 'MMM d, yyyy') : format(genAtDate, 'MMM d, yyyy');
 
   // Zero-balance filter
   const filterAccts = (accounts: AccountLine[]) => hideZeroBalances ? accounts.filter(a => a.balance !== 0) : accounts;
