@@ -16,35 +16,47 @@ export async function GET(req: NextRequest) {
     const search = searchParams.get('search');
     const sort = searchParams.get('sort') ?? 'date';
     const dir = searchParams.get('dir') ?? 'desc';
-    const page = parseInt(searchParams.get('page') ?? '1');
-    const limit = parseInt(searchParams.get('limit') ?? '50');
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1);
+    const rawLimit = parseInt(searchParams.get('limit') ?? '50', 10) || 50;
+    const limit = Math.min(200, Math.max(1, rawLimit));
     const skip = (page - 1) * limit;
 
-    const where: any = { companyId };
-    if (accountId) where.financialAccountId = accountId;
-    if (status && status !== 'all') {
-      if (status === 'needsreview') {
-        // Shared definition (lib/banking/counts.ts) — the queue filter and
-        // the summary count below MUST use the same status set.
-        where.status = { in: [...TO_REVIEW_STATUSES] };
-      } else {
-        where.status = status;
-      }
-    }
-    if (categoryId) where.categoryId = categoryId;
+    const baseScope: any = { companyId };
+    if (accountId) baseScope.financialAccountId = accountId;
+    if (categoryId) baseScope.categoryId = categoryId;
     if (search) {
-      where.OR = [
+      baseScope.OR = [
         { description: { contains: search, mode: 'insensitive' } },
         { merchant: { contains: search, mode: 'insensitive' } },
         { rawStatementText: { contains: search, mode: 'insensitive' } },
       ];
     }
 
+    const where: any = { ...baseScope };
+    if (status && status !== 'all') {
+      if (status === 'needsreview') {
+        // Shared definition (lib/banking/counts.ts) — includes both toreview & transfer
+        where.status = { in: [...TO_REVIEW_STATUSES] };
+      } else {
+        where.status = status;
+      }
+    }
+
     const allowedSorts = ['date', 'amount', 'description', 'status'];
     const orderBy: any = {};
     orderBy[allowedSorts.includes(sort) ? sort : 'date'] = dir === 'asc' ? 'asc' : 'desc';
 
-    const [transactions, total, reviewCount] = await Promise.all([
+    const [
+      transactions,
+      total,
+      uncategorizedCount,
+      transferCount,
+      categorizedCount,
+      excludedCount,
+      reconciledCount,
+      unreconciledCount,
+      allCount,
+    ] = await Promise.all([
       db.transaction.findMany({
         where,
         skip,
@@ -57,16 +69,30 @@ export async function GET(req: NextRequest) {
         },
       }),
       db.transaction.count({ where }),
-      // Phase 0 (P0-3): was status:'toreview' only, which excluded
-      // 'transfer' rows that the needsreview queue includes — the summary
-      // count and the queue could never agree.
-      db.transaction.count({ where: { ...where, status: { in: [...TO_REVIEW_STATUSES] } } }),
+      db.transaction.count({ where: { ...baseScope, status: 'toreview' } }),
+      db.transaction.count({ where: { ...baseScope, status: 'transfer' } }),
+      db.transaction.count({ where: { ...baseScope, status: 'categorized' } }),
+      db.transaction.count({ where: { ...baseScope, status: 'excluded' } }),
+      db.transaction.count({ where: { ...baseScope, status: 'reconciled' } }),
+      db.transaction.count({ where: { ...baseScope, reconciledAt: null, status: { not: 'excluded' } } }),
+      db.transaction.count({ where: baseScope }),
     ]);
+
+    const reviewCount = uncategorizedCount + transferCount;
 
     return NextResponse.json({
       data: transactions,
-      summary: { toReview: reviewCount },
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      summary: {
+        toReview: reviewCount,
+        uncategorized: uncategorizedCount,
+        transfers: transferCount,
+        categorized: categorizedCount,
+        excluded: excludedCount,
+        reconciled: reconciledCount,
+        unreconciled: unreconciledCount,
+        all: allCount,
+      },
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
   } catch (error) {
     console.error('GET /api/transactions error:', error);

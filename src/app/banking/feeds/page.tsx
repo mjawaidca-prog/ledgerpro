@@ -24,6 +24,13 @@ import {
 import {
   initialMapping, isGlAccountCompatibleWithPlaidSubtype, isUnmapped, needsMapping, skippedSyncMessage, takenGlIds, validateMapping,
 } from '@/lib/bank-feed/mapping-ui';
+import { moneySigned } from '@/lib/money';
+
+function formatFeedBalance(val: string | number | null | undefined): string {
+  if (val === null || val === undefined || val === '') return '—';
+  const n = Number(val);
+  return Number.isFinite(n) ? moneySigned(n) : String(val);
+}
 
 const PLAID_LINK_SRC = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js';
 const LINK_SESSION_KEY = 'ledgerpro.bankLink';
@@ -50,6 +57,8 @@ interface Connection {
   autoCategorize: boolean;
   notifyOnFailure: boolean;
   createdAt: string;
+  toReviewCount?: number;
+  unreconciledCount?: number;
   accounts: ConnectionAccount[];
   recentSyncs: {
     id: string;
@@ -439,7 +448,7 @@ export default function BankFeedsPage() {
                           {a.subtype.toUpperCase()} · ··{a.mask} · {a.currency}
                         </div>
                       </div>
-                      <div className="text-sm font-mono">{typeof a.currentBalance === 'number' ? a.currentBalance.toFixed(2) : a.currentBalance}</div>
+                      <div className="text-sm font-mono tabular-nums">{formatFeedBalance(a.currentBalance)}</div>
                       {m.feeding ? (
                         <select
                           className="w-56 rounded border px-2 py-1.5 text-sm"
@@ -473,31 +482,34 @@ export default function BankFeedsPage() {
         {/* ── State 4: connected ── */}
         {!loading && connections!.map((c) => {
           const meta = statusMeta[c.status] ?? statusMeta.active;
-          const arrivedToday = c.recentSyncs[0]?.addedCount ?? 0;
+          const lastSyncAdded = c.recentSyncs[0]?.addedCount ?? 0;
+          const toReviewCount = typeof c.toReviewCount === 'number' ? c.toReviewCount : lastSyncAdded;
+          const hasUnmapped = needsMapping(c.accounts);
           return (
             <Card key={c.id}>
               <CardHeader>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2">
                     <h2 className="font-medium">{c.institutionName}</h2>
                     <Badge variant={meta.badge}>{meta.pill}</Badge>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {meta.action && <Button variant="secondary" onClick={() => handleReconnect(c)}>{meta.action}</Button>}
-                    {needsMapping(c.accounts) && (
-                      <Button variant="secondary" onClick={() => openRemapping(c)}>Map accounts</Button>
-                    )}
+                    <Button variant="secondary" onClick={() => openRemapping(c)}>
+                      {hasUnmapped ? 'Map accounts' : 'Review mapping'}
+                    </Button>
                     <Button variant="secondary" onClick={() => handleSyncNow(c.id, c.accounts)} disabled={syncing === c.id}>
                       {syncing === c.id ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Sync now
                     </Button>
                     <Button variant="secondary" onClick={() => router.push('/banking')}>
-                      {arrivedToday} to review
+                      {toReviewCount} to review
                     </Button>
                   </div>
                 </div>
                 <div className="text-xs text-muted-foreground font-mono mt-1">
                   Connected {new Date(c.createdAt).toLocaleDateString()} · {c.cadence} · last sync {c.lastSyncAt ? new Date(c.lastSyncAt).toLocaleTimeString() : '—'}
                   {c.consentExpiresAt && <> · consent renews {new Date(c.consentExpiresAt).toLocaleDateString()}</>}
+                  {typeof c.unreconciledCount === 'number' && <> · {c.unreconciledCount} to reconcile</>}
                 </div>
               </CardHeader>
               <CardBody>
@@ -521,19 +533,19 @@ export default function BankFeedsPage() {
                               ? `Feeding → ${glAccounts.find((g) => g.id === a.financialAccountId)?.name ?? 'ledger account'}`
                               : 'Not linked'}
                         </span>
-                        <span className="text-sm font-mono">{typeof a.currentBalance === 'number' ? a.currentBalance.toFixed(2) : a.currentBalance}</span>
+                        <span className="text-sm font-mono tabular-nums">{formatFeedBalance(a.currentBalance)}</span>
                       </div>
                     </div>
                   ))}
                 </div>
                 <div className="grid grid-cols-3 gap-3 mt-3">
                   <div className="rounded border px-3 py-2">
-                    <div className="text-[10px] font-mono uppercase text-muted-foreground">Arrived today</div>
-                    <div className="text-xl font-mono">{arrivedToday}</div>
+                    <div className="text-[10px] font-mono uppercase text-muted-foreground">To review (queue)</div>
+                    <div className="text-xl font-mono tabular-nums">{toReviewCount}</div>
                   </div>
                   <div className="rounded border px-3 py-2">
-                    <div className="text-[10px] font-mono uppercase text-muted-foreground">Last sync</div>
-                    <div className="text-xl font-mono">{c.recentSyncs[0] ? `${c.recentSyncs[0].addedCount} / ${c.recentSyncs[0].dedupedCount} dup` : '—'}</div>
+                    <div className="text-[10px] font-mono uppercase text-muted-foreground">Last sync added</div>
+                    <div className="text-xl font-mono tabular-nums">{c.recentSyncs[0] ? `${c.recentSyncs[0].addedCount} / ${c.recentSyncs[0].dedupedCount} dup` : '—'}</div>
                   </div>
                   <div className="rounded border px-3 py-2">
                     <div className="text-[10px] font-mono uppercase text-muted-foreground">Status</div>

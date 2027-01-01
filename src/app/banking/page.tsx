@@ -18,6 +18,10 @@ import {
   Loader2, ChevronDown, FileUp, AlertTriangle, MoreHorizontal, Trash2, Scale,
   Settings2, Clock,
 } from 'lucide-react';
+import {
+  filterCategorizableAccounts,
+  groupCategorizableAccounts,
+} from '@/lib/banking/categorizable-accounts';
 
 // ─── Types ───
 
@@ -51,6 +55,7 @@ interface ChartAccount {
   name: string;
   type: 'asset' | 'liability' | 'equity' | 'income' | 'expense';
   detailType: string | null;
+  parentCode?: string | null;
   balance?: number;
 }
 
@@ -371,11 +376,24 @@ export default function BankingPage() {
   const [addingAccount, setAddingAccount] = useState(false);
   const [addAccountError, setAddAccountError] = useState<string | null>(null);
 
-  // Filters
+  // Filters & pagination (true DB totals beyond 100 rows)
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [homeCurrency, setHomeCurrency] = useState('CAD');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [txPage, setTxPage] = useState(1);
+  const [txLimit, setTxLimit] = useState(100);
+  const [txPagination, setTxPagination] = useState({ page: 1, limit: 100, total: 0, totalPages: 1 });
+  const [txSummary, setTxSummary] = useState({
+    toReview: 0,
+    uncategorized: 0,
+    transfers: 0,
+    categorized: 0,
+    excluded: 0,
+    reconciled: 0,
+    unreconciled: 0,
+    all: 0,
+  });
 
   // Import wizard
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -603,17 +621,52 @@ export default function BankingPage() {
       if (selectedAccountId !== 'all') params.set('accountId', selectedAccountId);
       if (statusFilter) params.set('status', statusFilter);
       if (search.trim()) params.set('search', search.trim());
-      params.set('limit', '100');
+      params.set('page', String(txPage));
+      params.set('limit', String(txLimit));
 
       const res = await fetchWithTenantHeaders(`/api/transactions?${params.toString()}`);
       const json = await res.json();
       setTransactions(Array.isArray(json.data) ? json.data : []);
+      if (json.pagination) {
+        setTxPagination({
+          page: Number(json.pagination.page) || txPage,
+          limit: Number(json.pagination.limit) || txLimit,
+          total: Number(json.pagination.total) || 0,
+          totalPages: Math.max(1, Number(json.pagination.totalPages) || 1),
+        });
+      }
+      if (json.summary) {
+        setTxSummary({
+          toReview: Number(json.summary.toReview) || 0,
+          uncategorized: Number(json.summary.uncategorized) || 0,
+          transfers: Number(json.summary.transfers) || 0,
+          categorized: Number(json.summary.categorized) || 0,
+          excluded: Number(json.summary.excluded) || 0,
+          reconciled: Number(json.summary.reconciled) || 0,
+          unreconciled: Number(json.summary.unreconciled) || 0,
+          all: Number(json.summary.all) || 0,
+        });
+      }
     } catch {
       setTransactions([]);
     } finally {
       setTxLoading(false);
     }
-  }, [activeCompanyId, activeUserId, selectedAccountId, statusFilter, search]);
+  }, [activeCompanyId, activeUserId, selectedAccountId, statusFilter, search, txPage, txLimit]);
+
+  // Exclude parent/header rollups, bank/cash GLs, and equity accounts from routine categorization
+  const categorizableAccounts = useMemo(
+    () =>
+      filterCategorizableAccounts(
+        chartAccounts,
+        accounts.map((a) => a.glAccountCode).filter((c): c is string => Boolean(c)),
+      ),
+    [chartAccounts, accounts],
+  );
+  const groupedCategories = useMemo(
+    () => groupCategorizableAccounts(categorizableAccounts),
+    [categorizableAccounts],
+  );
 
   const fetchTransfers = useCallback(async () => {
     try {
@@ -633,9 +686,10 @@ export default function BankingPage() {
     fetchTransactions();
   }, [fetchTransactions]);
 
-  // Clear staged category drafts whenever the account, tab filter, search, or company changes
+  // Clear staged category drafts and reset page to 1 whenever filters or company change
   useEffect(() => {
     setPendingCategoryByTx({});
+    setTxPage(1);
   }, [selectedAccountId, statusFilter, search, activeCompanyId]);
 
   // ─── Transaction actions ───
@@ -1843,11 +1897,11 @@ export default function BankingPage() {
         </div>
         <Segmented
           options={[
-            { value: 'needsreview', label: 'To Review' },
-            { value: 'categorized', label: 'Categorized' },
-            { value: 'excluded', label: 'Excluded' },
-            { value: 'transfer', label: 'Transfers' },
-            { value: 'all', label: 'All' },
+            { value: 'toreview', label: `To Review (${txSummary.uncategorized})` },
+            { value: 'transfer', label: `Transfers (${txSummary.transfers})` },
+            { value: 'categorized', label: `Categorized (${txSummary.categorized})` },
+            { value: 'excluded', label: `Excluded (${txSummary.excluded})` },
+            { value: 'all', label: `All (${txSummary.all})` },
           ]}
           value={statusFilter}
           onChange={setStatusFilter}
@@ -1862,8 +1916,11 @@ export default function BankingPage() {
             Delete All
           </button>
         )}
-        <span className="text-sm text-[var(--text-muted)] whitespace-nowrap">
-          {transactions.length} transaction{transactions.length !== 1 ? 's' : ''}
+        <span className="text-xs text-[var(--text-muted)] whitespace-nowrap font-mono tabular-nums" title="To Review excludes Transfers; To Reconcile = all non-excluded rows not yet bank-reconciled (matches Dashboard)">
+          {txPagination.total > 0
+            ? `Showing ${(txPagination.page - 1) * txPagination.limit + 1}–${Math.min(txPagination.page * txPagination.limit, txPagination.total)} of ${txPagination.total}`
+            : '0 transactions'}
+          {txSummary.unreconciled > 0 ? ` · ${txSummary.unreconciled} to reconcile` : ''}
         </span>
       </div>
 
@@ -1876,7 +1933,7 @@ export default function BankingPage() {
           <span className="w-[16px] flex-none" aria-hidden="true" />
           <span className="w-[110px] flex-none">Date</span>
           <span className="flex-1 min-w-[220px]">Description</span>
-          <span className="w-[170px] flex-none">Category</span>
+          <span className="w-[185px] flex-none">Category</span>
           <span className="w-[115px] flex-none text-right">Amount</span>
           <span className="w-[180px] flex-none">Status</span>
         </div>
@@ -1912,7 +1969,21 @@ export default function BankingPage() {
             <select value={bulkCategoryCode} onChange={(e) => setBulkCategoryCode(e.target.value)}
               className="h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)]">
               <option value="">Category...</option>
-              {chartAccounts.map((cat) => (<option key={cat.id} value={cat.code}>{cat.code} — {cat.name}</option>))}
+              {groupedCategories.expenses.length > 0 && (
+                <optgroup label="Expenses">
+                  {groupedCategories.expenses.map((cat) => (<option key={cat.id} value={cat.code}>{cat.code} — {cat.name}</option>))}
+                </optgroup>
+              )}
+              {groupedCategories.income.length > 0 && (
+                <optgroup label="Income">
+                  {groupedCategories.income.map((cat) => (<option key={cat.id} value={cat.code}>{cat.code} — {cat.name}</option>))}
+                </optgroup>
+              )}
+              {groupedCategories.other.length > 0 && (
+                <optgroup label="Assets &amp; Liabilities">
+                  {groupedCategories.other.map((cat) => (<option key={cat.id} value={cat.code}>{cat.code} — {cat.name}</option>))}
+                </optgroup>
+              )}
             </select>
             <button disabled={bulkBusy} onClick={() => bulkAction('categorize')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Categorize all</button>
             <button disabled={bulkBusy} onClick={() => bulkAction('exclude')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Exclude all</button>
@@ -1961,11 +2032,11 @@ export default function BankingPage() {
                     </div>
                   </div>
 
-                  {/* Category dropdown (select stages a draft; click Accept to save) */}
+                  {/* Category dropdown (select stages a draft; click Accept to save; excludes parent/bank/equity) */}
                   <div className="w-[185px] flex-none">
                     {tx.status === 'toreview' ? (() => {
                       const rawDraft = pendingCategoryByTx[tx.id] ?? '';
-                      const validDraft = rawDraft && chartAccounts.some((c) => c.id === rawDraft) ? rawDraft : '';
+                      const validDraft = rawDraft && categorizableAccounts.some((c) => c.id === rawDraft) ? rawDraft : '';
                       return (
                         <div className="flex items-center gap-1">
                           <select
@@ -1978,7 +2049,7 @@ export default function BankingPage() {
                             onChange={(e) => {
                               const value = e.currentTarget.value.trim();
                               setPendingCategoryByTx((prev) => {
-                                if (!value || !chartAccounts.some((c) => c.id === value)) {
+                                if (!value || !categorizableAccounts.some((c) => c.id === value)) {
                                   if (!(tx.id in prev)) return prev;
                                   const next = { ...prev };
                                   delete next[tx.id];
@@ -1989,13 +2060,33 @@ export default function BankingPage() {
                             }}
                           >
                             <option value="">Categorize...</option>
-                            {chartAccounts.length === 0 ? (
+                            {categorizableAccounts.length === 0 ? (
                               <option value="" disabled>No categories available</option>
-                            ) : chartAccounts.map((cat) => (
-                              <option key={cat.id} value={cat.id}>
-                                {cat.code} — {cat.name} ({cat.type})
-                              </option>
-                            ))}
+                            ) : (
+                              <>
+                                {groupedCategories.expenses.length > 0 && (
+                                  <optgroup label="Expenses">
+                                    {groupedCategories.expenses.map((cat) => (
+                                      <option key={cat.id} value={cat.id}>{cat.code} — {cat.name}</option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {groupedCategories.income.length > 0 && (
+                                  <optgroup label="Income">
+                                    {groupedCategories.income.map((cat) => (
+                                      <option key={cat.id} value={cat.id}>{cat.code} — {cat.name}</option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {groupedCategories.other.length > 0 && (
+                                  <optgroup label="Assets &amp; Liabilities">
+                                    {groupedCategories.other.map((cat) => (
+                                      <option key={cat.id} value={cat.id}>{cat.code} — {cat.name}</option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                              </>
+                            )}
                           </select>
                           {validDraft && (
                             <button
@@ -2065,7 +2156,7 @@ export default function BankingPage() {
                       )}
                       {tx.status === 'toreview' && (() => {
                         const rawDraft = pendingCategoryByTx[tx.id] ?? '';
-                        const validDraft = rawDraft && chartAccounts.some((c) => c.id === rawDraft) ? rawDraft : '';
+                        const validDraft = rawDraft && categorizableAccounts.some((c) => c.id === rawDraft) ? rawDraft : '';
                         return (
                           <>
                             <button
@@ -2105,6 +2196,47 @@ export default function BankingPage() {
             })
           )}
         </div>
+        {txPagination.total > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)] text-xs text-[var(--text-muted)]">
+            <span className="font-mono tabular-nums">
+              Showing {(txPagination.page - 1) * txPagination.limit + 1}–{Math.min(txPagination.page * txPagination.limit, txPagination.total)} of {txPagination.total}
+            </span>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1.5">
+                <span>Rows:</span>
+                <select
+                  aria-label="Rows per page"
+                  value={txLimit}
+                  onChange={(e) => { setTxLimit(Number(e.target.value)); setTxPage(1); }}
+                  className="h-[28px] px-2 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] font-mono"
+                >
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                  <option value={200}>200</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={txPage <= 1 || txLoading}
+                onClick={() => setTxPage((p) => Math.max(1, p - 1))}
+                className="h-[28px] px-2.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="font-mono tabular-nums">
+                Page {txPagination.page} of {txPagination.totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={txPage >= txPagination.totalPages || txLoading}
+                onClick={() => setTxPage((p) => Math.min(txPagination.totalPages, p + 1))}
+                className="h-[28px] px-2.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
         </div>
       </div>
       )}
