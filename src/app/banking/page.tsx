@@ -22,6 +22,11 @@ import {
   filterCategorizableAccounts,
   groupCategorizableAccounts,
 } from '@/lib/banking/categorizable-accounts';
+import {
+  BANKING_TAX_PRESETS,
+  buildBankingTaxStamp,
+  getBankingTaxPreset,
+} from '@/lib/banking/tax-presets';
 
 // ─── Types ───
 
@@ -68,6 +73,9 @@ interface Transaction {
   currency?: string;
   fxRate?: string | number | null;
   amountHome?: string | number | null;
+  taxCode?: string | null;
+  taxRate?: string | number | null;
+  taxAmount?: string | number | null;
   status: 'toreview' | 'categorized' | 'excluded' | 'transfer' | 'reconciled';
   account: { id: string; name: string; mask: string | null; kind: string };
   category: { id: string; code: string; name: string } | null;
@@ -366,8 +374,10 @@ export default function BankingPage() {
   const [undoTarget, setUndoTarget] = useState<{ id: string; fileName: string } | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [pendingCategoryByTx, setPendingCategoryByTx] = useState<Record<string, string>>({});
+  const [pendingTaxByTx, setPendingTaxByTx] = useState<Record<string, string>>({});
   const [lastCategorized, setLastCategorized] = useState<{ txId: string; label: string; categoryLabel: string } | null>(null);
   const [bulkCategoryCode, setBulkCategoryCode] = useState('');
+  const [bulkTaxCode, setBulkTaxCode] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [reminder, setReminder] = useState<{ cadence: string; dayOfMonth: number | null; dayOfWeek: number | null; accountIds: string[]; nextRunAt: string } | null>(null);
   const [reminderOpen, setReminderOpen] = useState(false);
@@ -686,9 +696,10 @@ export default function BankingPage() {
     fetchTransactions();
   }, [fetchTransactions]);
 
-  // Clear staged category drafts and reset page to 1 whenever filters or company change
+  // Clear staged category/tax drafts and reset page to 1 whenever filters or company change
   useEffect(() => {
     setPendingCategoryByTx({});
+    setPendingTaxByTx({});
     setTxPage(1);
   }, [selectedAccountId, statusFilter, search, activeCompanyId]);
 
@@ -783,17 +794,26 @@ export default function BankingPage() {
       setToast({ message: 'Choose a category before clicking Accept.', type: 'danger' });
       return;
     }
+    const taxCode = pendingTaxByTx[txId] ?? '';
     try {
       const res = await fetchWithTenantHeaders(`/api/transactions/${txId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ categoryId }),
+        body: JSON.stringify({ categoryId, taxCode: taxCode || null }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Failed to categorize');
       const cat = chartAccounts.find((c) => c.id === categoryId);
-      const categoryLabel = cat ? `${cat.code} — ${cat.name}` : 'selected category';
+      const taxPreset = getBankingTaxPreset(taxCode);
+      const categoryLabel = cat
+        ? `${cat.code} — ${cat.name}${taxPreset && taxPreset.code ? ` (${taxPreset.shortLabel})` : ''}`
+        : 'selected category';
       setPendingCategoryByTx((prev) => {
+        const next = { ...prev };
+        delete next[txId];
+        return next;
+      });
+      setPendingTaxByTx((prev) => {
         const next = { ...prev };
         delete next[txId];
         return next;
@@ -851,7 +871,7 @@ export default function BankingPage() {
     try {
       const url = kind === 'categorize' ? '/api/bank-transactions/bulk-categorize' : '/api/bank-transactions/bulk-status';
       const payload = kind === 'categorize'
-        ? { transactionIds: ids, categoryCode: bulkCategoryCode }
+        ? { transactionIds: ids, categoryCode: bulkCategoryCode, taxCode: bulkTaxCode || null }
         : { transactionIds: ids, action: kind };
       const res = await fetchWithTenantHeaders(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -1927,13 +1947,14 @@ export default function BankingPage() {
       {/* Transaction list — replaced by the FX account view for foreign-currency accounts */}
       {!(selectedAccountId !== 'all' && (() => { const fxAcct = accounts.find((a) => a.id === selectedAccountId); return fxAcct && fxAcct.currency && fxAcct.currency !== homeCurrency; })()) && (
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[var(--shadow-sm)] overflow-x-auto">
-        <div className="min-w-[820px]">
+        <div className="min-w-[940px]">
         {/* Header row */}
         <div className="flex items-center gap-4 px-5 py-3 border-b border-[var(--border)] font-mono text-micro uppercase tracking-[0.08em] text-[var(--text-muted)]">
           <span className="w-[16px] flex-none" aria-hidden="true" />
           <span className="w-[110px] flex-none">Date</span>
-          <span className="flex-1 min-w-[220px]">Description</span>
+          <span className="flex-1 min-w-[200px]">Description</span>
           <span className="w-[185px] flex-none">Category</span>
+          <span className="w-[115px] flex-none">GST / Tax</span>
           <span className="w-[115px] flex-none text-right">Amount</span>
           <span className="w-[180px] flex-none">Status</span>
         </div>
@@ -1985,6 +2006,16 @@ export default function BankingPage() {
                 </optgroup>
               )}
             </select>
+            <select
+              aria-label="Bulk GST / Tax code"
+              value={bulkTaxCode}
+              onChange={(e) => setBulkTaxCode(e.target.value)}
+              className="h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)]"
+            >
+              {BANKING_TAX_PRESETS.map((p) => (
+                <option key={p.code || 'none'} value={p.code}>{p.label}</option>
+              ))}
+            </select>
             <button disabled={bulkBusy} onClick={() => bulkAction('categorize')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Categorize all</button>
             <button disabled={bulkBusy} onClick={() => bulkAction('exclude')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Exclude all</button>
             <button disabled={bulkBusy} onClick={() => bulkAction('restore')} className="text-xs px-3 h-[30px] rounded-md border border-[var(--border)]">Restore all</button>
@@ -2023,7 +2054,7 @@ export default function BankingPage() {
                   </span>
 
                   {/* Description */}
-                  <div className="flex-1 min-w-[220px]">
+                  <div className="flex-1 min-w-[200px]">
                     <div className="text-sm text-[var(--text-strong)] truncate" title={tx.merchant || tx.description}>
                       {tx.merchant || tx.description}
                     </div>
@@ -2111,6 +2142,51 @@ export default function BankingPage() {
                       <span className="inline-flex items-center gap-[6px] text-xs font-mono text-[var(--text-muted)] truncate max-w-full" title={`${tx.category.code} — ${tx.category.name}`}>
                         <span className="w-[7px] h-[7px] rounded-full bg-[var(--primary)] flex-none" />
                         <span className="truncate">{tx.category.code} — {tx.category.name}</span>
+                      </span>
+                    ) : (
+                      <span className="text-xs text-[var(--text-faint)]">—</span>
+                    )}
+                  </div>
+
+                  {/* GST / Tax code selector (To Review) or applied tax badge */}
+                  <div className="w-[115px] flex-none">
+                    {tx.status === 'toreview' ? (() => {
+                      const draftTax = pendingTaxByTx[tx.id] ?? tx.taxCode ?? '';
+                      const previewStamp = draftTax
+                        ? buildBankingTaxStamp({ taxCode: draftTax, categoryCode: '', amount: Number(tx.amount) })
+                        : null;
+                      return (
+                        <div>
+                          <select
+                            aria-label={`GST / Tax for ${tx.merchant || tx.description}`}
+                            value={draftTax}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value;
+                              setPendingTaxByTx((prev) => {
+                                if (!value) {
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                }
+                                return { ...prev, [tx.id]: value };
+                              });
+                            }}
+                            className="w-full h-[30px] px-1.5 text-[11px] rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)]"
+                          >
+                            {BANKING_TAX_PRESETS.map((p) => (
+                              <option key={p.code || 'none'} value={p.code}>{p.shortLabel}</option>
+                            ))}
+                          </select>
+                          {previewStamp && (previewStamp.taxAmount ?? 0) > 0 && (
+                            <div className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate" title={`Tax ${money(previewStamp.taxAmount ?? 0)} · Net ${money(previewStamp.netAmount)}`}>
+                              {Number(tx.amount) < 0 ? 'ITC' : 'GST'} {money(previewStamp.taxAmount ?? 0)}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })() : tx.taxCode ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] font-mono text-[10px] text-[var(--text-muted)]" title={tx.taxAmount ? `Tax: ${money(Number(tx.taxAmount))}` : tx.taxCode}>
+                        {getBankingTaxPreset(tx.taxCode)?.shortLabel ?? tx.taxCode}
                       </span>
                     ) : (
                       <span className="text-xs text-[var(--text-faint)]">—</span>

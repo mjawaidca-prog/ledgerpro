@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireCompany, auditLog } from '@/lib/api-helpers';
 import { db } from '@/lib/db';
 
+import { getBankingTaxPreset } from '@/lib/banking/tax-presets';
+
 export const dynamic = 'force-dynamic';
 
 /** GET /api/bank-rules — ordered rule list. */
@@ -34,6 +36,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'A name and match value are required.' }, { status: 400 });
     }
 
+    const rawCategoryCode = typeof body.setCategoryCode === 'string' ? body.setCategoryCode.trim() : '';
+    if (rawCategoryCode) {
+      const validCat = await db.chartOfAccount.findFirst({
+        where: { companyId, code: rawCategoryCode, active: true },
+        select: { id: true, code: true },
+      });
+      if (!validCat) {
+        return NextResponse.json(
+          { error: `Category GL code "${rawCategoryCode}" was not found in your active Chart of Accounts.` },
+          { status: 400 },
+        );
+      }
+    }
+
+    const rawTaxCode = typeof body.setTaxCode === 'string' ? body.setTaxCode.trim() : '';
+    const taxPreset = getBankingTaxPreset(rawTaxCode);
+    const resolvedTaxRate = body.setTaxRate != null
+      ? Number(body.setTaxRate)
+      : (taxPreset && taxPreset.code ? taxPreset.ratePct : null);
+
     const last = await db.bankRule.findFirst({ where: { companyId }, orderBy: { order: 'desc' } });
 
     const rule = await db.bankRule.create({
@@ -45,9 +67,9 @@ export async function POST(req: NextRequest) {
         value: String(body.value),
         anyOf: Array.isArray(body.anyOf) ? body.anyOf : [],
         scope: body.scope ?? { accountIds: 'all', direction: 'both' },
-        setCategoryCode: body.setCategoryCode ?? null,
-        setTaxCode: body.setTaxCode ?? null,
-        setTaxRate: body.setTaxRate != null ? Number(body.setTaxRate) : null,
+        setCategoryCode: rawCategoryCode || null,
+        setTaxCode: rawTaxCode || null,
+        setTaxRate: resolvedTaxRate,
         setTaxInclusive: body.setTaxInclusive !== false,
         setContactId: body.setContactId ?? null,
         autoPost: Boolean(body.autoPost),
