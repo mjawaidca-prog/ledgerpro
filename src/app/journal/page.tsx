@@ -195,15 +195,18 @@ export default function JournalListPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            onClick={exportCsv}
+            disabled={entries.length === 0}
+            title={entries.length === 0 ? 'No matching journal entries to export for the current filter' : 'Export matching journal entries to CSV'}
+          >
+            <Download size={15} /> Export CSV
+          </Button>
           {entries.length > 0 && (
-            <>
-              <Button variant="secondary" onClick={exportCsv}>
-                <Download size={15} /> Export CSV
-              </Button>
-              <Button variant="ghost" onClick={openDeleteAllModal} className="text-[var(--danger)]" title="Owner/admin only. Prefer voiding entries — voiding keeps the audit trail; bulk delete does not.">
-                Delete All (Admin)
-              </Button>
-            </>
+            <Button variant="ghost" onClick={openDeleteAllModal} className="text-[var(--danger)]" title="Owner/admin only. Prefer voiding entries — voiding keeps the audit trail; bulk delete does not.">
+              Delete All (Admin)
+            </Button>
           )}
           <Button onClick={() => router.push('/journal/new')}>
             <Plus size={16} /> New Entry
@@ -235,21 +238,26 @@ export default function JournalListPage() {
             <option key={k} value={k}>{label}</option>
           ))}
         </select>
-        <input
-          type="date"
-          aria-label="From date"
-          value={fromDate}
-          onChange={(e) => setFromDate(e.target.value)}
-          className="h-[36px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] text-sm font-mono"
-        />
-        <span className="text-xs text-[var(--text-muted)]">to</span>
-        <input
-          type="date"
-          aria-label="To date"
-          value={toDate}
-          onChange={(e) => setToDate(e.target.value)}
-          className="h-[36px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] text-sm font-mono"
-        />
+        <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+          <span>From</span>
+          <input
+            type="date"
+            aria-label="From date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="h-[36px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] text-sm text-[var(--text-strong)] font-mono"
+          />
+        </label>
+        <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+          <span>To</span>
+          <input
+            type="date"
+            aria-label="To date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="h-[36px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] text-sm text-[var(--text-strong)] font-mono"
+          />
+        </label>
         {(search || sourceType !== 'all' || fromDate || toDate) && (
           <Button variant="ghost" onClick={() => { setSearch(''); setSourceType('all'); setFromDate(''); setToDate(''); }}>
             Clear
