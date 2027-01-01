@@ -6,7 +6,7 @@ import {
   getDefaultFinancialAccountGlCode,
   isFinancialAccountKind,
 } from '@/lib/default-coa';
-import { getFinancialAccountBalances } from '@/lib/accounts';
+import { getFinancialAccountBalances, countAccountsByGlCode } from '@/lib/accounts';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -24,16 +24,56 @@ export async function GET(req: NextRequest) {
           where: { status: { in: ['toreview', 'transfer'] } },
           select: { id: true },
         },
+        bankFeedAccounts: {
+          where: { isFeeding: true },
+          select: { currentBalance: true, updatedAt: true, mask: true },
+          take: 1,
+        },
+        reconciliations: {
+          where: { state: { in: ['locked', 'closed_with_variance'] } },
+          orderBy: { periodEnd: 'desc' },
+          select: { periodEnd: true },
+          take: 1,
+        },
       },
     });
 
-    const balances = await getFinancialAccountBalances(companyId, accounts);
+    const [balances, activeLoans] = await Promise.all([
+      getFinancialAccountBalances(companyId, accounts),
+      db.loan.findMany({
+        where: { companyId, status: 'active' },
+        select: { loanAccountCode: true },
+      }),
+    ]);
 
-    const enriched = accounts.map((a) => ({
-      ...a,
-      currentBalance: balances[a.id] ?? 0,
-      pendingReviewCount: a.transactions.length,
-    }));
+    const sharedGlCounts = countAccountsByGlCode(accounts);
+    const loanGlCodes = new Set(activeLoans.map((l) => l.loanAccountCode));
+
+    const enriched = accounts.map((a) => {
+      const bookBalance = balances[a.id] ?? 0;
+      const feed = a.bankFeedAccounts[0] ?? null;
+      const bankBalance = feed?.currentBalance !== null && feed?.currentBalance !== undefined
+        ? Number(feed.currentBalance)
+        : null;
+      const balanceDifference = bankBalance !== null
+        ? Math.round((bankBalance - bookBalance) * 100) / 100
+        : null;
+      const lastReconciledAt = a.reconciliations[0]?.periodEnd ?? a.lockedThrough ?? null;
+      const sharedGlCount = a.glAccountCode ? sharedGlCounts[a.glAccountCode] ?? 1 : 1;
+      const hasLoanSchedule = a.kind === 'loan' && a.glAccountCode ? loanGlCodes.has(a.glAccountCode) : false;
+
+      return {
+        ...a,
+        currentBalance: bookBalance,
+        bookBalance,
+        bankBalance,
+        balanceDifference,
+        lastReconciledAt,
+        sharedGlCount,
+        hasLoanSchedule,
+        pendingReviewCount: a.transactions.length,
+      };
+    });
 
     return NextResponse.json({ data: enriched });
   } catch (error) {
