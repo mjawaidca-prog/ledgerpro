@@ -13,6 +13,7 @@ import { loadSimpleTaxAccounts } from './accounts';
 import { buildGstWorksheet, type GstWorksheet } from './gst-worksheet';
 import { anchorMonthDay, firstFiscalYearOf, fiscalYearRangeContaining, toYmd } from '@/lib/fiscal-year';
 import { TaxPostingError } from './posting-service';
+import { loadUniversalTaxSnapshots } from './universal-snapshot';
 
 const day = (d: Date): string => d.toISOString().slice(0, 10);
 const minor = (n: number): number => Math.round(n * 100);
@@ -429,13 +430,23 @@ export async function computeGstReturn(
             : `Excluded — ${row.treatment || 'non-CRA / no GST/HST component'}`,
         });
       }
-      if (snapshotCount > 0 || documents.length > 0) {
+      const univ = await loadUniversalTaxSnapshots(companyId, periodStart, periodEnd);
+      const mergedOutput = major(outputMinor + minor(univ.outputTax));
+      const mergedRecoverable = major(recoverableMinor + minor(univ.recoverableTax));
+      const mergedCount = snapshotCount + univ.snapshotCount;
+      const mergedDocs = [...documents, ...univ.documents].sort((a, b) => a.date.localeCompare(b.date));
+      if (mergedCount > 0 || mergedDocs.length > 0) {
         engineDetail = {
-          outputTax: major(outputMinor),
-          recoverableTax: major(recoverableMinor),
-          snapshotCount,
-          documents,
+          outputTax: mergedOutput,
+          recoverableTax: mergedRecoverable,
+          snapshotCount: mergedCount,
+          documents: mergedDocs,
         };
+      }
+    } else {
+      const univ = await loadUniversalTaxSnapshots(companyId, periodStart, periodEnd);
+      if (univ.snapshotCount > 0 || univ.documents.length > 0) {
+        engineDetail = univ;
       }
     }
   } catch {

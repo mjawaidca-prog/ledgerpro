@@ -9,18 +9,27 @@ import { suggestMirror } from '@/lib/intercompany/detect';
 import { expandJournalTaxLines, type JournalLineWithTax } from '@/lib/tax/journal-tax';
 import { ensureSimpleTaxAccounts, loadSimpleTaxAccounts } from '@/lib/tax/accounts';
 import { assertNoFiledLock, isFiledPeriodLockedError } from '@/lib/tax/filed-lock';
+import {
+  recordTaxSnapshots,
+  validateManualJournalTaxControlLines,
+  type ManualJournalLineInput,
+  type UniversalTaxSnapshotPayload,
+} from '@/lib/tax/universal-snapshot';
+import { computeSimpleLineTax } from '@/lib/tax/simple';
+import { getBankingTaxPreset } from '@/lib/banking/tax-presets';
+import { round2 } from '@/lib/banking/splits';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const { companyId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
+    const { companyId, userId, error } = await requireCompany(req, { requireOnboarding: true , roles: ['owner', 'admin', 'bookkeeper'] });
     if (error) return error;
 
     const body = await req.json();
     const { entryDate, description, lines } = body as {
       entryDate: string;
       description: string;
-      lines: JournalLineWithTax[];
+      lines: ManualJournalLineInput[];
     };
 
     if (!entryDate || !description || !lines?.length) {
@@ -35,6 +44,19 @@ export async function POST(req: NextRequest) {
     if (entryDate) {
       const guardError = await closedPeriodGuard(companyId, new Date(entryDate));
       if (guardError) return guardError;
+    }
+
+    const taxAccounts = await loadSimpleTaxAccounts(companyId);
+    const taxControlCheck = validateManualJournalTaxControlLines(lines, taxAccounts);
+    if (!taxControlCheck.ok) {
+      return NextResponse.json(
+        {
+          error: taxControlCheck.message,
+          code: 'MANUAL_TAX_DETAIL_REQUIRED',
+          missingAccounts: taxControlCheck.missingAccounts,
+        },
+        { status: 400 },
+      );
     }
 
     // Filed-period hard lock: reject a tax-affecting entry dated inside
@@ -62,9 +84,9 @@ export async function POST(req: NextRequest) {
       const needsQstRecoverable = lines.some((l) => l.tax?.province === 'QC' && (l.debit || 0) > 0 && (l.tax.recoverable ?? true));
       const needsQstOutput = lines.some((l) => l.tax?.province === 'QC' && (l.credit || 0) > 0);
       await ensureSimpleTaxAccounts(companyId, { recoverable: needsRecoverable, pstPayable: needsPst, qstOutput: needsQstOutput, qstRecoverable: needsQstRecoverable });
-      const taxAccounts = await loadSimpleTaxAccounts(companyId);
+      const refreshedTaxAccounts = await loadSimpleTaxAccounts(companyId);
       try {
-        expandedLines = expandJournalTaxLines(lines, taxAccounts, entryDate);
+        expandedLines = expandJournalTaxLines(lines, refreshedTaxAccounts, entryDate);
       } catch (e: any) {
         return NextResponse.json({ error: e.message }, { status: 400 });
       }
@@ -86,6 +108,73 @@ export async function POST(req: NextRequest) {
       },
       companyId
     );
+
+    // Record universal tax snapshots for any expanded tax line OR explicit taxDetail line
+    const snapshotDate = new Date(entryDate).toISOString().slice(0, 10);
+    const snapshots: UniversalTaxSnapshotPayload[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (l.tax) {
+        const isDebit = (l.debit || 0) > 0;
+        const gross = isDebit ? (l.debit || 0) : (l.credit || 0);
+        const r = computeSimpleLineTax(gross, {
+          province: l.tax.province,
+          priceMode: 'inclusive',
+          direction: isDebit ? 'purchase' : 'sale',
+          recoverable: l.tax.recoverable ?? true,
+          recoveryPercent: l.tax.recoveryPercent ?? undefined,
+          date: entryDate,
+        });
+        const recPct = l.tax.recoveryPercent ?? (l.tax.recoverable === false ? 0 : 100);
+        snapshots.push({
+          version: 1,
+          sourceKind: 'manual_journal',
+          sourceId: `${entry.id}:${i}`,
+          entryId: entry.id,
+          date: snapshotDate,
+          direction: isDebit ? 'purchase' : 'sale',
+          description: l.description || description,
+          taxCode: `TAX_${l.tax.province}`,
+          treatment: 'taxable',
+          priceMode: 'inclusive',
+          province: l.tax.province,
+          taxableBase: r.net,
+          rate: r.net > 0 ? round2((r.tax / r.net) * 100) : 0,
+          taxAmount: r.tax,
+          recoverableTax: isDebit ? r.recoverableTax : 0,
+          nonrecoverableTax: isDebit ? r.nonrecoverableTax : 0,
+          recoveryPercent: isDebit ? recPct : 0,
+          reviewed: false,
+        });
+      } else if (l.taxDetail) {
+        const preset = getBankingTaxPreset(l.taxDetail.taxCode);
+        const amt = round2((l.debit || 0) + (l.credit || 0));
+        const isOutput = l.glAccountCode === taxAccounts.output || l.glAccountCode === '2300' || (l.credit || 0) > 0;
+        const recPct = l.taxDetail.recoveryPercent ?? (isOutput ? 0 : 100);
+        snapshots.push({
+          version: 1,
+          sourceKind: 'manual_journal',
+          sourceId: `${entry.id}:${i}`,
+          entryId: entry.id,
+          date: snapshotDate,
+          direction: isOutput ? 'sale' : 'purchase',
+          description: l.description || description,
+          taxCode: l.taxDetail.taxCode,
+          treatment: preset?.treatment && preset.treatment !== 'unset' ? preset.treatment : 'taxable',
+          priceMode: 'exclusive',
+          province: l.taxDetail.province ?? preset?.province ?? null,
+          taxableBase: round2(Number(l.taxDetail.taxableBase) || 0),
+          rate: preset?.ratePct ?? 0,
+          taxAmount: amt,
+          recoverableTax: isOutput ? 0 : round2(amt * (recPct / 100)),
+          nonrecoverableTax: isOutput ? 0 : round2(amt * (1 - recPct / 100)),
+          recoveryPercent: isOutput ? 0 : recPct,
+          overrideReason: l.taxDetail.overrideReason ?? null,
+          reviewed: false,
+        });
+      }
+    }
+    await recordTaxSnapshots({ companyId, userId, snapshots });
 
     // Check if this entry hits a control account — suggest a mirror
     const mirrorSuggestion = await suggestMirror(entry.id).catch(() => null);

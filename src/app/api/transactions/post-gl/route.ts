@@ -17,7 +17,15 @@ export async function POST(req: NextRequest) {
     if (error) return error;
 
     const body = await req.json();
-    const { transactionIds } = body as { transactionIds: string[] };
+    const {
+      transactionIds,
+      allowBlankTax = false,
+      blankTaxOverrideReason,
+    } = body as {
+      transactionIds: string[];
+      allowBlankTax?: boolean;
+      blankTaxOverrideReason?: string;
+    };
 
     if (!transactionIds?.length) {
       return NextResponse.json({ error: 'No transaction IDs provided' }, { status: 400 });
@@ -27,7 +35,7 @@ export async function POST(req: NextRequest) {
       where: { id: { in: transactionIds }, companyId, status: 'categorized' },
       include: {
         account: { select: { glAccountCode: true, currency: true } },
-        category: { select: { code: true, name: true } },
+        category: { select: { code: true, name: true, type: true } },
       },
     });
 
@@ -37,6 +45,35 @@ export async function POST(req: NextRequest) {
 
     if (transactions.length === 0) {
       return NextResponse.json({ error: 'No categorized transactions found' }, { status: 400 });
+    }
+
+    // Blank Tax Code Gate: operating income/expense transactions must carry an
+    // explicit tax code (including Exempt / Zero-rated / Out-of-scope / No tax)
+    // unless the user explicitly confirms an override with a reason.
+    const missingTax = transactions.filter((tx) => {
+      if (!tx.category || (tx.category.type !== 'income' && tx.category.type !== 'expense')) return false;
+      const hasSplitsTax = Array.isArray(tx.splits) && tx.splits.some((s: any) => Boolean(s?.taxCode || s?.taxProvince));
+      return !tx.taxCode && !hasSplitsTax;
+    });
+    if (missingTax.length > 0 && !allowBlankTax) {
+      return NextResponse.json(
+        {
+          error: `${missingTax.length} operating revenue/expense transaction(s) have no Tax Code selected. Choose a GST/HST code or explicitly mark Exempt / Zero-rated / Out of scope before posting to GL.`,
+          code: 'TAX_CODE_REQUIRED',
+          missingTaxCount: missingTax.length,
+          missingTaxIds: missingTax.map((t) => t.id),
+        },
+        { status: 422 },
+      );
+    }
+    if (missingTax.length > 0 && allowBlankTax) {
+      await auditLog(companyId, userId, 'tax.blank_code_override', 'transaction', undefined, {
+        count: missingTax.length,
+        transactionIds: missingTax.map((t) => t.id),
+        reason: typeof blankTaxOverrideReason === 'string' && blankTaxOverrideReason.trim()
+          ? blankTaxOverrideReason.trim()
+          : 'User confirmed posting without tax code',
+      } as any);
     }
 
     const posted: string[] = [];
@@ -71,7 +108,7 @@ export async function POST(req: NextRequest) {
       const effectiveSplits = existingSplits ?? derivedTaxSplits;
 
       // Tax-tagged / split rows go through postBankRow so GST/HST/ITC lines
-      // post to the resolved tax accounts (2300/2310) instead of collapsing into 2 lines.
+      // post to the resolved tax accounts (2300/2310) and record universal tax snapshots.
       if (effectiveSplits && effectiveSplits.length > 0) {
         try {
           await postBankRow({
@@ -92,6 +129,7 @@ export async function POST(req: NextRequest) {
             },
             companyId,
             homeCurrency,
+            userId,
           });
           posted.push(tx.id);
         } catch (txError: any) {
