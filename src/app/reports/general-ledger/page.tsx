@@ -207,7 +207,7 @@ function GLContent() {
         <div className="grid grid-cols-4 gap-4 mb-6">
           <Card><CardBody className="p-3 text-center">
             <div className="text-xs text-[var(--text-muted)]">Opening Balance</div>
-            <div className="text-lg font-mono font-bold text-[var(--text-strong)]">{money(data.balances.opening)}</div>
+            <div className={cn('text-lg font-mono font-bold', data.balances.opening >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]')}>{money(data.balances.opening, data.balances.opening < 0)}</div>
             <div className="text-micro text-[var(--text-faint)] mt-0.5">Before {format(parseLocalDate(startDate), 'MMM d, yyyy')}</div>
           </CardBody></Card>
           <Card><CardBody className="p-3 text-center">

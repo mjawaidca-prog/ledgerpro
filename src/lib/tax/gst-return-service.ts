@@ -442,6 +442,45 @@ export async function computeGstReturn(
     engineDetail = null;
   }
 
+  // Derive taxable base for GL-only tax control postings from sibling income/expense
+  // lines on the same journal entry when available (best-effort, never blocks return).
+  const glTaxableBaseByEntryId: Record<string, number> = {};
+  try {
+    const taxEntryIds = [...new Set(
+      [...(result.drillDown['103'] ?? []), ...(result.drillDown['106'] ?? [])].map((d) => d.entryId),
+    )];
+    const journalLineDelegate = (db as unknown as {
+      journalLine?: { findMany: (args: unknown) => Promise<{ entryId: string; glAccountCode: string; debit: unknown; credit: unknown }[]> };
+    }).journalLine;
+    if (taxEntryIds.length > 0 && journalLineDelegate?.findMany) {
+      const [siblingLines, ieCoa] = await Promise.all([
+        journalLineDelegate.findMany({
+          where: { entryId: { in: taxEntryIds } },
+          select: { entryId: true, glAccountCode: true, debit: true, credit: true },
+        }),
+        db.chartOfAccount.findMany({
+          where: { companyId, type: { in: ['income', 'expense'] } },
+          select: { code: true, type: true },
+        }),
+      ]);
+      const ieTypeByCode = new Map(ieCoa.map((a) => [a.code, a.type]));
+      const minorByEntry = new Map<string, number>();
+      for (const sl of siblingLines) {
+        const t = ieTypeByCode.get(sl.glAccountCode);
+        if (!t) continue;
+        const amtMinor = t === 'income'
+          ? minor(Number(sl.credit)) - minor(Number(sl.debit))
+          : minor(Number(sl.debit)) - minor(Number(sl.credit));
+        minorByEntry.set(sl.entryId, (minorByEntry.get(sl.entryId) ?? 0) + amtMinor);
+      }
+      for (const [entryId, m] of minorByEntry.entries()) {
+        if (m !== 0) glTaxableBaseByEntryId[entryId] = major(m);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
   const worksheet = buildGstWorksheet({
     result,
     periodStart,
@@ -464,6 +503,7 @@ export async function computeGstReturn(
       },
     },
     engineDetail,
+    glTaxableBaseByEntryId,
   });
 
   const notes: string[] = [];

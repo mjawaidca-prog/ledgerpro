@@ -155,6 +155,8 @@ export interface GstReconciliationCheck {
   difference: number | null;
   /** Underlying document-level & GL transactions explaining this check (e.g. Line 103 / 106 REVIEW). */
   drillItems?: GstReconciliationDrillItem[];
+  /** Explicit explanation shown when drillItems is empty (e.g. $0.00 line or uncoded-tax period). */
+  emptyReason?: string;
 }
 
 export interface GstEngineDocument {
@@ -224,6 +226,8 @@ export interface BuildGstWorksheetInput {
     snapshotCount: number;
     documents?: GstEngineDocument[];
   } | null;
+  /** Optional derived taxable base per journal entry ID from sibling income/expense lines. */
+  glTaxableBaseByEntryId?: Record<string, number>;
 }
 
 function accountRollup(items: GstDrillItem[], accountNames: Record<string, string>): GstWorksheetAccountSlice[] {
@@ -373,17 +377,21 @@ function buildReconciliations(input: BuildGstWorksheetInput, continuity: GstCont
     const diffMinor = engineAmount == null ? minor(returnAmount) : minor(returnAmount) - minor(engineAmount);
     if (glItems.length > 0 && (docs.length === 0 || diffMinor !== 0)) {
       for (const g of glItems) {
+        const derivedBase = input.glTaxableBaseByEntryId?.[g.entryId] ?? null;
+        const isReduction = g.amount < 0;
         out.push({
           id: `gl-${g.lineId}`,
           date: g.date,
           source: `GL ${g.accountCode}`,
           description: g.description || `Journal entry ${g.entryId.slice(-6)}`,
           taxCode: docs.length === 0 ? 'GL only' : 'GL control',
-          taxableBase: null,
+          taxableBase: derivedBase,
           taxAmount: g.amount,
           status: 'gl_only',
           reason: docs.length === 0
-            ? 'Posted to GL control account without a tax-engine document snapshot (manual JE, bank posting, or legacy import)'
+            ? (isReduction
+                ? `Debit/reduction posted directly to GL ${g.accountCode} (reduces Line ${line} net total) without a tax-engine document snapshot`
+                : `Posted to GL ${g.accountCode} without a tax-engine document snapshot (manual JE, bank posting, or legacy import)`)
             : 'GL control posting contributing to return line — compare against tax-engine snapshots above',
         });
       }
@@ -391,16 +399,26 @@ function buildReconciliations(input: BuildGstWorksheetInput, continuity: GstCont
     return out;
   };
 
+  const buildEmptyReason = (line: '103' | '106', accountCode: string): string => {
+    const line101 = result.lines['101'] ?? 0;
+    if (line101 > 0) {
+      return `0 postings to GL ${accountCode} and 0 document tax snapshots in this period despite Line 101 sales of $${line101.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Check Settings → Tax Setup and ensure GST/HST tax codes are applied on invoices, bills, and bank categorizations.`;
+    }
+    return `0 postings to GL ${accountCode} and 0 document tax snapshots in this period — Line ${line} is $0.00.`;
+  };
+
   const corroborate = (
     id: string,
     label: string,
     line: '103' | '106',
     direction: 'sale' | 'purchase',
+    accountCode: string,
     returnAmount: number,
     engineAmount: number | null,
     noneDetail: string,
   ): GstReconciliationCheck => {
     const drillItems = buildTaxDrill(line, direction, engineAmount, returnAmount);
+    const emptyReason = drillItems.length === 0 ? buildEmptyReason(line, accountCode) : undefined;
     if (engineAmount == null) {
       return {
         id, label, status: 'warn',
@@ -408,6 +426,7 @@ function buildReconciliations(input: BuildGstWorksheetInput, continuity: GstCont
         figures: [{ label: 'Per return (GL)', amount: returnAmount }],
         difference: null,
         drillItems,
+        emptyReason,
       };
     }
     const difference = major(minor(returnAmount) - minor(engineAmount));
@@ -423,18 +442,19 @@ function buildReconciliations(input: BuildGstWorksheetInput, continuity: GstCont
       ],
       difference,
       drillItems,
+      emptyReason,
     };
   };
   checks.push(corroborate(
     'output-vs-tax-engine', 'Line 103 vs tax engine output tax',
-    '103', 'sale',
+    '103', 'sale', input.control.output.accountCode,
     result.lines['103'],
     input.engineDetail ? input.engineDetail.outputTax : null,
     'No tax-engine document detail exists for this period, so line 103 rests on the GL control account alone and cannot be corroborated.',
   ));
   checks.push(corroborate(
     'itc-vs-tax-engine', 'Line 106 ITCs vs tax engine recoverable tax',
-    '106', 'purchase',
+    '106', 'purchase', input.control.recoverable.accountCode,
     result.lines['106'],
     input.engineDetail ? input.engineDetail.recoverableTax : null,
     'No tax-engine document detail exists for this period, so the ITCs rest on the GL control account alone and cannot be corroborated.',

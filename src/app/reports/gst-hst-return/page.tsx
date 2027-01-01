@@ -6,7 +6,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Alert } from '@/components/ui/Alert';
-import { money } from '@/lib/money';
+import { money, moneySigned } from '@/lib/money';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { Loader2, Download, ChevronDown, ChevronRight, Landmark, AlertTriangle, CheckCircle2, Scale, FileCheck } from 'lucide-react';
 
@@ -239,7 +239,7 @@ export default function GstHstReturnPage() {
                     <tr key={line} className={`border-t border-[var(--border)] ${SUBTOTAL_LINES.has(line) ? 'font-semibold' : ''}`}>
                       <td className="py-2 text-sm font-mono">{line}</td>
                       <td className="py-2 text-sm">{LABELS[line]}</td>
-                      <td className="py-2 text-sm font-mono tabular-nums text-right">{money(lines[line] ?? 0)}</td>
+                      <td className={`py-2 text-sm font-mono tabular-nums text-right ${(lines[line] ?? 0) < 0 ? 'text-[var(--danger)]' : ''}`}>{moneySigned(lines[line] ?? 0)}</td>
                       <td className="py-2 text-right">
                         {expandable && (
                           <button className="text-[var(--text-muted)]" onClick={() => setOpenLine(open ? null : line)} aria-label={`Composition of line ${line}`}>
@@ -265,7 +265,7 @@ export default function GstHstReturnPage() {
                                   <tr key={a.accountCode} className="border-t border-[var(--border)]">
                                     <td className="py-1 font-mono">{a.accountCode}{a.accountName ? ` — ${a.accountName}` : ''}</td>
                                     <td className="py-1 text-right">{a.transactionCount}</td>
-                                    <td className="py-1 text-right font-mono tabular-nums">{money(a.amount)}</td>
+                                    <td className={`py-1 text-right font-mono tabular-nums ${a.amount < 0 ? 'text-[var(--danger)]' : ''}`}>{moneySigned(a.amount)}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -280,7 +280,7 @@ export default function GstHstReturnPage() {
                                     <td className="py-1">{d.date}</td>
                                     <td className="py-1 font-mono">{d.accountCode}</td>
                                     <td className="py-1">{d.description}</td>
-                                    <td className="py-1 text-right font-mono tabular-nums">{money(d.amount)}</td>
+                                    <td className={`py-1 text-right font-mono tabular-nums ${d.amount < 0 ? 'text-[var(--danger)]' : ''}`}>{moneySigned(d.amount)}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -374,8 +374,10 @@ export default function GstHstReturnPage() {
               <div className="space-y-3 mb-4">
                 {worksheet.reconciliations.map((check: any) => {
                   const drillItems: any[] = Array.isArray(check.drillItems) ? check.drillItems : [];
+                  const hasDetail = drillItems.length > 0 || Boolean(check.emptyReason);
                   const checkKey = `rec:${check.id}`;
                   const isCheckExpanded = openLine === checkKey;
+                  const netDrillTotal = Math.round(drillItems.reduce((s, item) => s + (Number(item.taxAmount) || 0), 0) * 100) / 100;
                   return (
                   <div key={check.id} className="border border-[var(--border)] rounded-md p-3">
                     <div className="flex items-center gap-2 mb-1">
@@ -388,18 +390,22 @@ export default function GstHstReturnPage() {
                     <p className="text-xs text-[var(--text-muted)] mb-2">{check.detail}</p>
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs">
                       {check.figures.map((f: any) => (
-                        <span key={f.label}>{f.label}: <span className="font-mono tabular-nums">{money(f.amount)}</span></span>
+                        <span key={f.label}>{f.label}: <span className={`font-mono tabular-nums ${f.amount < 0 ? 'text-[var(--danger)]' : ''}`}>{moneySigned(f.amount)}</span></span>
                       ))}
                       {check.difference != null && (
-                        <span>Difference: <span className="font-mono tabular-nums">{money(check.difference)}</span></span>
+                        <span>Difference: <span className={`font-mono tabular-nums ${check.difference < 0 ? 'text-[var(--danger)]' : ''}`}>{moneySigned(check.difference)}</span></span>
                       )}
-                      {drillItems.length > 0 && (
+                      {hasDetail && (
                         <button
                           type="button"
                           onClick={() => setOpenLine(isCheckExpanded ? null : checkKey)}
                           className="ml-auto text-xs font-medium text-[var(--primary)] hover:underline"
                         >
-                          {isCheckExpanded ? 'Hide detail' : `Show document & GL detail (${drillItems.length})`}
+                          {isCheckExpanded
+                            ? 'Hide detail'
+                            : drillItems.length > 0
+                              ? `Show document & GL detail (${drillItems.length})`
+                              : 'Why $0.00? (Show detail)'}
                         </button>
                       )}
                     </div>
@@ -412,7 +418,7 @@ export default function GstHstReturnPage() {
                               <th className="py-1 pr-2">Source / Description</th>
                               <th className="py-1 pr-2">Tax Code</th>
                               <th className="py-1 pr-2 text-right">Taxable Base</th>
-                              <th className="py-1 pr-2 text-right">GST / ITC</th>
+                              <th className="py-1 pr-2 text-right">Signed GST / ITC</th>
                               <th className="py-1 pr-2">Status</th>
                               <th className="py-1">Reason</th>
                             </tr>
@@ -424,10 +430,10 @@ export default function GstHstReturnPage() {
                                 <td className="py-1.5 pr-2">{item.description || item.source}</td>
                                 <td className="py-1.5 pr-2 font-mono whitespace-nowrap">{item.taxCode}</td>
                                 <td className="py-1.5 pr-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {item.taxableBase != null ? money(item.taxableBase) : '—'}
+                                  {item.taxableBase != null ? moneySigned(item.taxableBase) : '—'}
                                 </td>
-                                <td className="py-1.5 pr-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {money(item.taxAmount)}
+                                <td className={`py-1.5 pr-2 text-right font-mono tabular-nums whitespace-nowrap font-medium ${(Number(item.taxAmount) || 0) < 0 ? 'text-[var(--danger)]' : ''}`}>
+                                  {moneySigned(Number(item.taxAmount) || 0)}
                                 </td>
                                 <td className="py-1.5 pr-2 whitespace-nowrap">
                                   {item.status === 'included' && <Badge variant="paid">Included</Badge>}
@@ -438,7 +444,28 @@ export default function GstHstReturnPage() {
                               </tr>
                             ))}
                           </tbody>
+                          <tfoot>
+                            <tr className="border-t-2 border-[var(--border-strong)] font-semibold bg-[var(--surface-2)]">
+                              <td colSpan={4} className="py-1.5 pr-2 text-right text-[var(--text-strong)]">
+                                Net tie-out total ({drillItems.length} item{drillItems.length === 1 ? '' : 's'}):
+                              </td>
+                              <td className={`py-1.5 pr-2 text-right font-mono tabular-nums whitespace-nowrap ${netDrillTotal < 0 ? 'text-[var(--danger)]' : 'text-[var(--text-strong)]'}`}>
+                                {moneySigned(netDrillTotal)}
+                              </td>
+                              <td colSpan={2} className="py-1.5 text-[var(--text-muted)] font-normal">
+                                Signed sum (additions +, reductions −)
+                              </td>
+                            </tr>
+                          </tfoot>
                         </table>
+                      </div>
+                    )}
+                    {isCheckExpanded && drillItems.length === 0 && check.emptyReason && (
+                      <div className="mt-3 pt-3 border-t border-[var(--border)] text-xs text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-2">
+                        <span>{check.emptyReason}</span>
+                        <a href="/settings/tax" className="text-[var(--primary)] font-medium hover:underline whitespace-nowrap">
+                          Open Settings → Tax Setup
+                        </a>
                       </div>
                     )}
                   </div>
@@ -457,11 +484,11 @@ export default function GstHstReturnPage() {
                   {worksheet.continuity.map((c: any) => (
                     <tr key={c.role} className="border-t border-[var(--border)]">
                       <td className="py-1 font-mono">{c.accountCode}{c.accountName ? ` — ${c.accountName}` : ''}</td>
-                      <td className="py-1 text-right font-mono tabular-nums">{money(c.opening)}</td>
-                      <td className="py-1 text-right font-mono tabular-nums">{money(c.movement)} <span className="text-[var(--text-faint)]">(line {c.movementLine})</span></td>
-                      <td className="py-1 text-right font-mono tabular-nums">{money(c.expectedClosing)}</td>
-                      <td className="py-1 text-right font-mono tabular-nums">{money(c.closingPerGl)}</td>
-                      <td className="py-1 text-right font-mono tabular-nums">{money(c.difference)}</td>
+                      <td className="py-1 text-right font-mono tabular-nums">{moneySigned(c.opening)}</td>
+                      <td className="py-1 text-right font-mono tabular-nums">{moneySigned(c.movement)} <span className="text-[var(--text-faint)]">(line {c.movementLine})</span></td>
+                      <td className="py-1 text-right font-mono tabular-nums">{moneySigned(c.expectedClosing)}</td>
+                      <td className="py-1 text-right font-mono tabular-nums">{moneySigned(c.closingPerGl)}</td>
+                      <td className="py-1 text-right font-mono tabular-nums">{moneySigned(c.difference)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -487,7 +514,7 @@ export default function GstHstReturnPage() {
                 {worksheet.netfile.keyedNumbers.map((k: any) => (
                   <div key={k.line} className="border border-[var(--border)] rounded-md p-3">
                     <p className="text-xs text-[var(--text-faint)] mb-1">Line {k.line} — {k.label}</p>
-                    <p className="text-lg font-mono tabular-nums">{money(lines[k.line] ?? k.amount)}</p>
+                    <p className="text-lg font-mono tabular-nums">{moneySigned(lines[k.line] ?? k.amount)}</p>
                   </div>
                 ))}
               </div>
