@@ -196,6 +196,28 @@ export default function SettingsPage() {
         </div>
 
         {message && <Alert variant="success" className="mb-4">{message}</Alert>}
+        {(!form.businessNumber.trim() || !form.gstNumber.trim() || !form.fiscalYearStart) && (
+          <Alert variant="warning" className="mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                <strong>Tax &amp; CRA setup incomplete:</strong>{' '}
+                {[
+                  !form.businessNumber.trim() ? 'CRA Business Number (BN)' : null,
+                  !form.gstNumber.trim() ? 'GST/HST RT number' : null,
+                  !form.fiscalYearStart ? 'Fiscal Year Start' : null,
+                ].filter(Boolean).join(', ')}{' '}
+                missing. Complete these before filing GST/HST or T2 returns.
+              </span>
+              <button
+                type="button"
+                onClick={() => router.push('/settings/tax')}
+                className="font-semibold underline whitespace-nowrap"
+              >
+                Open Tax Setup →
+              </button>
+            </div>
+          </Alert>
+        )}
 
         <div className="space-y-6">
           {/* Company Profile */}
@@ -203,19 +225,19 @@ export default function SettingsPage() {
             <CardHeader><div className="flex items-center gap-2"><Building2 size={16} className="text-[var(--text-muted)]" /><h2 className="text-sm font-semibold">Company Profile</h2></div></CardHeader>
             <CardBody>
               <form onSubmit={handleSave} className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="field"><label>Company Name</label><input type="text" className="input" value={form.name} onChange={e => setForm({...form, name: e.target.value})} /></div>
                   <div className="field"><label>Legal Name</label><input type="text" className="input" value={form.legalName} onChange={e => setForm({...form, legalName: e.target.value})} /></div>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="field"><label>Business Type</label><select className="input" value={form.businessType} onChange={e => setForm({...form, businessType: e.target.value})}>{BUSINESS_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}</select></div>
                   <div className="field"><label>Province</label><select className="input" value={form.province} onChange={e => setForm({...form, province: e.target.value})}>{PROVINCE_OPTIONS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}</select></div>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="field"><label>Business Number (BN)</label><input type="text" className="input" value={form.businessNumber} onChange={e => setForm({...form, businessNumber: e.target.value})} maxLength={9} /></div>
-                  <div className="field"><label>GST/HST Number</label><input type="text" className="input" value={form.gstNumber} onChange={e => setForm({...form, gstNumber: e.target.value})} /></div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="field"><label>Business Number (BN)</label><input type="text" className="input" value={form.businessNumber} onChange={e => setForm({...form, businessNumber: e.target.value})} maxLength={9} placeholder="9-digit CRA BN" /></div>
+                  <div className="field"><label>GST/HST Number</label><input type="text" className="input" value={form.gstNumber} onChange={e => setForm({...form, gstNumber: e.target.value})} placeholder="e.g. 123456789RT0001" /></div>
                 </div>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="field"><label>Fiscal Year Start</label><input type="date" className="input" value={form.fiscalYearStart} onChange={e => { const start = e.target.value; const derived = start ? derivedFiscalYearEnd(start) : ''; setForm({...form, fiscalYearStart: start, fiscalYearEnd: derived || form.fiscalYearEnd, firstFiscalYearEnd: derived}); }} /></div>
                   {/* Manual first-year end (Nov 2026): defaults to the derived end (start + 1 year − 1 day, the Phase 0 rule) but the owner can set a shorter or longer FIRST fiscal year. Later years then run from the day after this date to its anniversary. Setting it back to the derived date restores automatic behaviour. */}
                   <div className="field"><label>First Fiscal Year End</label><input type="date" className="input" value={fyEndShown} onChange={e => setForm({...form, firstFiscalYearEnd: e.target.value, fiscalYearEnd: e.target.value})} /></div>

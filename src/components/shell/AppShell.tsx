@@ -65,11 +65,21 @@ export function AppShell({
   const [trialInfo, setTrialInfo] = useState<{ status: string; daysLeft: number | null } | null>(null);
 
   // SSR-safe company info — start with props (matches server render),
-  // then hydrate from cookies/session in useEffect
-  const [companyName, setCompanyName] = useState(propCompanyName || 'LedgerPro');
+  // immediately read active-company cookie on client mount before session
+  // arrives to avoid flashing the wrong default company, then validate against
+  // session.user.availableCompanies once session resolves.
+  const [companyName, setCompanyName] = useState(propCompanyName || '');
   const [companyId, setCompanyId] = useState<string | null>(propCompanyId || null);
   const [userName, setUserName] = useState(propUserName || 'User');
   const [userEmail, setUserEmail] = useState(propUserEmail || '');
+
+  useEffect(() => {
+    const cookieId = getCookie('lp-active-company-id');
+    const cookieName = getCookie('lp-active-company-name');
+    if (cookieId && !propCompanyId) setCompanyId(cookieId);
+    if (cookieName && !propCompanyName) setCompanyName(cookieName);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Hydrate from session + cookies after mount (client-only, avoids hydration mismatch)
   useEffect(() => {
