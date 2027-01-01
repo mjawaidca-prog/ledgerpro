@@ -360,6 +360,8 @@ export default function BankingPage() {
   const [undoingImportId, setUndoingImportId] = useState<string | null>(null);
   const [undoTarget, setUndoTarget] = useState<{ id: string; fileName: string } | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [pendingCategoryByTx, setPendingCategoryByTx] = useState<Record<string, string>>({});
+  const [lastCategorized, setLastCategorized] = useState<{ txId: string; label: string; categoryLabel: string } | null>(null);
   const [bulkCategoryCode, setBulkCategoryCode] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [reminder, setReminder] = useState<{ cadence: string; dayOfMonth: number | null; dayOfWeek: number | null; accountIds: string[]; nextRunAt: string } | null>(null);
@@ -659,30 +661,68 @@ export default function BankingPage() {
     }
   }
 
-  async function categorizeTransaction(txId: string, categoryId: string) {
-    if (!categoryId) return;
+  async function categorizeTransaction(txId: string, categoryId: string, txLabel?: string) {
+    if (!categoryId) {
+      setToast({ message: 'Choose a category before clicking Accept.', type: 'danger' });
+      return;
+    }
     try {
-      await fetch(`/api/transactions/${txId}`, {
+      const res = await fetchWithTenantHeaders(`/api/transactions/${txId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ categoryId }),
       });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to categorize');
+      const cat = chartAccounts.find((c) => c.id === categoryId);
+      const categoryLabel = cat ? `${cat.code} — ${cat.name}` : 'selected category';
+      setPendingCategoryByTx((prev) => {
+        const next = { ...prev };
+        delete next[txId];
+        return next;
+      });
+      setLastCategorized({ txId, label: txLabel || 'Transaction', categoryLabel });
+      setToast({ message: `Categorized to ${categoryLabel}.`, type: 'success' });
       fetchTransactions();
-    } catch {
-      setToast({ message: 'Failed to categorize', type: 'danger' });
+      fetchAccounts();
+    } catch (e: any) {
+      setToast({ message: e?.message || 'Failed to categorize', type: 'danger' });
+    }
+  }
+
+  async function undoLastCategorized() {
+    if (!lastCategorized) return;
+    const { txId, label } = lastCategorized;
+    try {
+      const res = await fetchWithTenantHeaders('/api/bank-transactions/bulk-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionIds: [txId], action: 'restore' }),
+      });
+      if (!res.ok) throw new Error('Failed to undo categorization');
+      setLastCategorized(null);
+      setToast({ message: `Reverted ${label} back to To Review.`, type: 'success' });
+      fetchTransactions();
+      fetchAccounts();
+    } catch (e: any) {
+      setToast({ message: e?.message || 'Failed to undo categorization', type: 'danger' });
     }
   }
 
   async function excludeTransaction(txId: string, reason: string) {
     try {
-      await fetch(`/api/transactions/${txId}`, {
+      const res = await fetchWithTenantHeaders(`/api/transactions/${txId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'excluded', excludeReason: reason }),
       });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to exclude');
+      setToast({ message: 'Transaction excluded.', type: 'success' });
       fetchTransactions();
-    } catch {
-      setToast({ message: 'Failed to exclude', type: 'danger' });
+      fetchAccounts();
+    } catch (e: any) {
+      setToast({ message: e?.message || 'Failed to exclude', type: 'danger' });
     }
   }
 
@@ -1754,6 +1794,31 @@ export default function BankingPage() {
           <span className="w-[180px] flex-none">Status</span>
         </div>
 
+        {lastCategorized && (
+          <div className="flex items-center justify-between gap-3 px-5 py-2 border-b border-[var(--success)]/30 bg-[var(--success)]/10 text-xs">
+            <span className="text-[var(--text-strong)]">
+              Categorized <strong>{lastCategorized.label}</strong> → <strong>{lastCategorized.categoryLabel}</strong>.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={undoLastCategorized}
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 font-medium text-[var(--text-strong)] hover:bg-[var(--surface-2)]"
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => setLastCategorized(null)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-strong)]"
+                aria-label="Dismiss"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {checkedIds.size > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-[var(--border)] bg-[var(--surface-2)]">
             <span className="text-xs font-semibold">{checkedIds.size} selected</span>
@@ -1809,14 +1874,25 @@ export default function BankingPage() {
                     </div>
                   </div>
 
-                  {/* Category dropdown */}
+                  {/* Category dropdown (select stages a draft; click Accept to save) */}
                   <div className="w-[170px] flex-none">
                     {tx.status === 'toreview' ? (
                       <select
-                        className="w-full h-[30px] px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)]"
-                        value=""
+                        className={cn(
+                          'w-full h-[30px] px-2 text-xs rounded-md border bg-[var(--surface)] text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)]',
+                          pendingCategoryByTx[tx.id] ? 'border-[var(--primary)]' : 'border-[var(--border)]',
+                        )}
+                        value={pendingCategoryByTx[tx.id] ?? ''}
                         onChange={(e) => {
-                          if (e.target.value) categorizeTransaction(tx.id, e.target.value);
+                          const value = e.target.value;
+                          setPendingCategoryByTx((prev) => {
+                            if (!value) {
+                              const next = { ...prev };
+                              delete next[tx.id];
+                              return next;
+                            }
+                            return { ...prev, [tx.id]: value };
+                          });
                         }}
                       >
                         <option value="">Categorize...</option>
@@ -1869,7 +1945,7 @@ export default function BankingPage() {
                               method: 'POST', headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ transactionIds: [tx.id], action: 'restore' }),
                             });
-                            if (res.ok) { setToast({ message: 'Transaction restored to To Review.', type: 'success' }); fetchTransactions(); }
+                            if (res.ok) { setToast({ message: 'Transaction restored to To Review.', type: 'success' }); fetchTransactions(); fetchAccounts(); }
                             else setToast({ message: 'Failed to restore', type: 'danger' });
                           }}
                           className="text-xs px-2 h-[28px] rounded-md border border-[var(--border)]"
@@ -1885,10 +1961,15 @@ export default function BankingPage() {
                             <X size={13} />
                           </button>
                           <button
-                            onClick={() => categorizeTransaction(tx.id, chartAccounts[0]?.id || '')}
-                            disabled={chartAccounts.length === 0}
-                            className="w-[28px] h-[28px] grid place-items-center rounded-md border border-[var(--border)] text-[var(--text-faint)] hover:text-[var(--success)] hover:border-[var(--success)] transition-colors"
-                            title="Accept"
+                            onClick={() => categorizeTransaction(tx.id, pendingCategoryByTx[tx.id] || '', tx.merchant || tx.description)}
+                            disabled={!pendingCategoryByTx[tx.id]}
+                            className={cn(
+                              'w-[28px] h-[28px] grid place-items-center rounded-md border transition-colors',
+                              pendingCategoryByTx[tx.id]
+                                ? 'border-[var(--success)] bg-[var(--success)]/10 text-[var(--success)] hover:bg-[var(--success)] hover:text-white'
+                                : 'border-[var(--border)] text-[var(--text-faint)] opacity-45 cursor-not-allowed',
+                            )}
+                            title={pendingCategoryByTx[tx.id] ? 'Accept selected category' : 'Select a category first'}
                           >
                             <Check size={13} />
                           </button>
