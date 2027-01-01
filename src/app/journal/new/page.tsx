@@ -10,6 +10,9 @@ import { cn } from '@/lib/cn';
 import { money } from '@/lib/money';
 import { format } from 'date-fns';
 import { ArrowLeft, Plus, Trash2, CheckCircle2, AlertTriangle, Loader2, Search, X } from 'lucide-react';
+import { BANKING_TAX_PRESETS } from '@/lib/banking/tax-presets';
+
+const TAX_CONTROL_CODES = new Set(['2300', '2310', '2330', '2340', '2350']);
 
 interface JournalLine {
   id: string;
@@ -22,8 +25,11 @@ interface JournalLine {
   taxProvince: string;
   /** Purchases (debit lines): claim GST/HST as an ITC. PST/RST are never recoverable. */
   taxRecoverable: boolean;
-  /** Purchases (debit lines): fractional recovery % (0–100, default 100). Sent as recoveryPercent, which wins over the boolean; kept in sync with the Claim ITC checkbox (unchecked ⇔ 0%). */
+  /** Purchases (debit lines): fractional recovery % (0–100, default 100). */
   taxRecoveryPercent: number;
+  /** Direct tax-control line (2300/2310) metadata so GST return has Tax Code & Taxable Base. */
+  taxDetailCode: string;
+  taxDetailBase: string;
 }
 
 const TAX_PROVINCES = ['AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'];
@@ -41,8 +47,8 @@ export default function NewJournalEntryPage() {
   const [entryDate, setEntryDate] = useState(new Date().toISOString().slice(0, 10));
   const [description, setDescription] = useState('');
   const [lines, setLines] = useState<JournalLine[]>([
-    { id: '1', glAccountCode: '', glAccountName: '', description: '', debit: 0, credit: 0, taxProvince: '', taxRecoverable: true, taxRecoveryPercent: 100 },
-    { id: '2', glAccountCode: '', glAccountName: '', description: '', debit: 0, credit: 0, taxProvince: '', taxRecoverable: true, taxRecoveryPercent: 100 },
+    { id: '1', glAccountCode: '', glAccountName: '', description: '', debit: 0, credit: 0, taxProvince: '', taxRecoverable: true, taxRecoveryPercent: 100, taxDetailCode: '', taxDetailBase: '' },
+    { id: '2', glAccountCode: '', glAccountName: '', description: '', debit: 0, credit: 0, taxProvince: '', taxRecoverable: true, taxRecoveryPercent: 100, taxDetailCode: '', taxDetailBase: '' },
   ]);
   const [coa, setCoa] = useState<COAItem[]>([]);
   const [coaLoading, setCoaLoading] = useState(true);
@@ -75,7 +81,7 @@ export default function NewJournalEntryPage() {
   function addLine() {
     setLines((prev) => [
       ...prev,
-      { id: String(Date.now()), glAccountCode: '', glAccountName: '', description: '', debit: 0, credit: 0, taxProvince: '', taxRecoverable: true, taxRecoveryPercent: 100 },
+      { id: String(Date.now()), glAccountCode: '', glAccountName: '', description: '', debit: 0, credit: 0, taxProvince: '', taxRecoverable: true, taxRecoveryPercent: 100, taxDetailCode: '', taxDetailBase: '' },
     ]);
   }
 
@@ -142,6 +148,17 @@ export default function NewJournalEntryPage() {
       return;
     }
 
+    const hasExpandedTax = lines.some((l) => Boolean(l.taxProvince));
+    if (!hasExpandedTax) {
+      const missingControlDetail = lines.find(
+        (l) => TAX_CONTROL_CODES.has(l.glAccountCode) && (!l.taxDetailCode || l.taxDetailBase === '' || Number(l.taxDetailBase) < 0),
+      );
+      if (missingControlDetail) {
+        setError(`Line for tax control account ${missingControlDetail.glAccountCode} requires a Tax Code and Taxable Base so the GST/HST return retains full document detail.`);
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch('/api/journal', {
@@ -157,7 +174,9 @@ export default function NewJournalEntryPage() {
             credit: l.credit,
             ...(l.taxProvince
               ? { tax: { province: l.taxProvince, priceMode: 'inclusive', recoverable: l.taxRecoverable, recoveryPercent: l.taxRecoveryPercent } }
-              : {}),
+              : TAX_CONTROL_CODES.has(l.glAccountCode) && l.taxDetailCode
+                ? { taxDetail: { taxCode: l.taxDetailCode, taxableBase: Number(l.taxDetailBase) || 0 } }
+                : {}),
           })),
         }),
       });
@@ -330,41 +349,69 @@ export default function NewJournalEntryPage() {
                             className="w-full border border-transparent hover:border-[var(--border)] focus:border-[var(--border-focus)] rounded-md px-2 py-1.5 text-sm bg-transparent outline-none transition-colors"
                           />
                         </td>
-                        {/* Tax (Phase 1 simple path) */}
+                        {/* Tax (Phase 1 simple path or direct 2300/2310 taxDetail) */}
                         <td className="px-4 py-2">
-                          <select
-                            value={line.taxProvince}
-                            onChange={(e) => updateLine(line.id, 'taxProvince', e.target.value)}
-                            className="w-full border border-[var(--border)] rounded-md px-2 py-1.5 text-sm bg-[var(--surface)] outline-none"
-                            title="Province of supply — the line amount is treated as tax-inclusive and split on posting"
-                          >
-                            <option value="">No tax</option>
-                            {TAX_PROVINCES.map((p) => (
-                              <option key={p} value={p}>{p}</option>
-                            ))}
-                          </select>
-                          {line.taxProvince && line.debit > 0 && (
+                          {TAX_CONTROL_CODES.has(line.glAccountCode) ? (
+                            <div className="space-y-1">
+                              <select
+                                aria-label="Tax code for control account"
+                                value={line.taxDetailCode}
+                                onChange={(e) => updateLine(line.id, 'taxDetailCode', e.target.value)}
+                                className="w-full border border-amber-500/60 rounded-md px-2 py-1 text-xs bg-[var(--surface)] outline-none"
+                              >
+                                <option value="">Tax code (required)…</option>
+                                {BANKING_TAX_PRESETS.filter((p) => p.code).map((p) => (
+                                  <option key={p.code} value={p.code}>{p.shortLabel}</option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                aria-label="Taxable base"
+                                placeholder="Taxable base $"
+                                value={line.taxDetailBase}
+                                onChange={(e) => updateLine(line.id, 'taxDetailBase', e.target.value)}
+                                className="w-full border border-amber-500/60 rounded-md px-2 py-1 text-xs font-mono bg-[var(--surface)] outline-none"
+                              />
+                            </div>
+                          ) : (
                             <>
-                              <label className="flex items-center gap-1 mt-1 text-[11px] text-[var(--text-muted)]" title="Claim the GST/HST on this purchase as an input tax credit">
-                                <input
-                                  type="checkbox"
-                                  checked={line.taxRecoverable}
-                                  onChange={(e) => updateLine(line.id, 'taxRecoverable', e.target.checked)}
-                                />
-                                Claim ITC
-                              </label>
-                              <label className="flex items-center gap-1 mt-1 text-[11px] text-[var(--text-muted)]" title="Fraction of GST/HST (and QST) recoverable — e.g. 50 for meals & entertainment. The rest is expensed.">
-                                Recovery %
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  step="0.01"
-                                  value={line.taxRecoveryPercent}
-                                  onChange={(e) => updateLine(line.id, 'taxRecoveryPercent', parseFloat(e.target.value) || 0)}
-                                  className="w-16 border border-[var(--border)] rounded-md px-1.5 py-0.5 text-[11px] bg-[var(--surface)] outline-none"
-                                />
-                              </label>
+                              <select
+                                value={line.taxProvince}
+                                onChange={(e) => updateLine(line.id, 'taxProvince', e.target.value)}
+                                className="w-full border border-[var(--border)] rounded-md px-2 py-1.5 text-sm bg-[var(--surface)] outline-none"
+                                title="Province of supply — the line amount is treated as tax-inclusive and split on posting"
+                              >
+                                <option value="">No tax</option>
+                                {TAX_PROVINCES.map((p) => (
+                                  <option key={p} value={p}>{p}</option>
+                                ))}
+                              </select>
+                              {line.taxProvince && line.debit > 0 && (
+                                <>
+                                  <label className="flex items-center gap-1 mt-1 text-[11px] text-[var(--text-muted)]" title="Claim the GST/HST on this purchase as an input tax credit">
+                                    <input
+                                      type="checkbox"
+                                      checked={line.taxRecoverable}
+                                      onChange={(e) => updateLine(line.id, 'taxRecoverable', e.target.checked)}
+                                    />
+                                    Claim ITC
+                                  </label>
+                                  <label className="flex items-center gap-1 mt-1 text-[11px] text-[var(--text-muted)]" title="Fraction of GST/HST (and QST) recoverable — e.g. 50 for meals & entertainment. The rest is expensed.">
+                                    Recovery %
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={100}
+                                      step="0.01"
+                                      value={line.taxRecoveryPercent}
+                                      onChange={(e) => updateLine(line.id, 'taxRecoveryPercent', parseFloat(e.target.value) || 0)}
+                                      className="w-16 border border-[var(--border)] rounded-md px-1.5 py-0.5 text-[11px] bg-[var(--surface)] outline-none"
+                                    />
+                                  </label>
+                                </>
+                              )}
                             </>
                           )}
                         </td>
