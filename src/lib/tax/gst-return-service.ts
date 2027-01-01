@@ -135,23 +135,50 @@ async function periodContaining(companyId: string, dateStr: string): Promise<{ s
 export async function defaultGstPeriod(companyId: string, today = new Date()): Promise<{ start: string; end: string }> {
   const candidate = await periodContaining(companyId, day(today));
   // Activity-aware default: users open this report to file or review the
-  // period they actually posted in. If the latest tax-account activity is
-  // older than the current (still empty) period — the common case right
-  // after a period ends — default to the period containing that activity
-  // instead of the empty current one.
+  // period they actually posted in. Check tax-account postings first; if
+  // none exist yet (e.g., revenue posted without tax codes configured),
+  // fall back to the latest income/expense or general journal entry so the
+  // report does not open on an empty new/future year (e.g. Jan 1 UTC).
   const accounts = await loadSimpleTaxAccounts(companyId);
   const codes = [accounts.output, accounts.recoverable].filter(Boolean);
   if (codes.length > 0) {
-    const latest = await db.journalEntry.findFirst({
+    const latestTax = await db.journalEntry.findFirst({
       where: { companyId, lines: { some: { glAccountCode: { in: codes } } } },
       orderBy: [{ entryDate: 'desc' }, { id: 'desc' }],
       select: { entryDate: true },
     });
-    if (latest) {
-      const latestDay = day(latest.entryDate);
+    if (latestTax) {
+      const latestDay = day(latestTax.entryDate);
       if (latestDay < candidate.start) {
         return periodContaining(companyId, latestDay);
       }
+      return candidate;
+    }
+  }
+
+  // Fallback: latest journal entry touching any income/expense account, or any journal entry.
+  const ieAccounts = db.chartOfAccount?.findMany
+    ? await db.chartOfAccount.findMany({
+        where: { companyId, type: { in: ['income', 'expense'] }, active: true },
+        select: { code: true },
+      })
+    : [];
+  const latestActivity = ieAccounts.length > 0
+    ? await db.journalEntry.findFirst({
+        where: { companyId, lines: { some: { glAccountCode: { in: ieAccounts.map((a) => a.code) } } } },
+        orderBy: [{ entryDate: 'desc' }, { id: 'desc' }],
+        select: { entryDate: true },
+      })
+    : null;
+  const fallbackEntry = latestActivity ?? await db.journalEntry.findFirst({
+    where: { companyId },
+    orderBy: [{ entryDate: 'desc' }, { id: 'desc' }],
+    select: { entryDate: true },
+  });
+  if (fallbackEntry) {
+    const latestDay = day(fallbackEntry.entryDate);
+    if (latestDay < candidate.start) {
+      return periodContaining(companyId, latestDay);
     }
   }
   return candidate;

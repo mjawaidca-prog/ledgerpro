@@ -62,9 +62,20 @@ describe('defaultGstPeriod — activity-aware', () => {
     expect(p).toEqual({ start: '2026-10-02', end: '2027-10-01' });
   });
 
-  it('keeps the current period when there is no tax activity at all', async () => {
+  it('keeps the current period when there is no tax or journal activity at all', async () => {
     journalFindFirst.mockResolvedValue(null);
     const p = await defaultGstPeriod('co-1', new Date('2026-10-26T12:00:00Z'));
     expect(p).toEqual({ start: '2026-10-02', end: '2027-10-01' });
+  });
+
+  it('falls back to latest general/revenue activity when tax accounts are empty (Agha, Dec 31 MST / Jan 1 UTC)', async () => {
+    registrationFindFirst.mockResolvedValue(null);
+    companyFindUnique.mockResolvedValue({ fiscalYearStart: new Date('2026-01-01T00:00:00Z') });
+    // First call (tax accounts) returns null; fallback (latest journal entry) returns Dec 2026.
+    journalFindFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ entryDate: new Date('2026-12-20T00:00:00Z') });
+    const p = await defaultGstPeriod('co-agha', new Date('2027-01-01T04:00:00Z'));
+    expect(p).toEqual({ start: '2026-01-01', end: '2026-12-31' });
   });
 });

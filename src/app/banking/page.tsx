@@ -633,48 +633,92 @@ export default function BankingPage() {
     fetchTransactions();
   }, [fetchTransactions]);
 
+  // Clear staged category drafts whenever the account, tab filter, search, or company changes
+  useEffect(() => {
+    setPendingCategoryByTx({});
+  }, [selectedAccountId, statusFilter, search, activeCompanyId]);
+
   // ─── Transaction actions ───
 
   const [postingGL, setPostingGL] = useState(false);
+  const [postGlModal, setPostGlModal] = useState<{
+    loading: boolean;
+    accountLabel: string;
+    ids: string[];
+    count: number;
+    dateRange: string;
+    netTotal: number;
+    error: string | null;
+  } | null>(null);
+  const [deleteAllModal, setDeleteAllModal] = useState<{
+    isAllAccounts: boolean;
+    accountLabel: string;
+    visibleCount: number;
+    dateRange: string;
+    netTotal: number;
+    reconciledCount: number;
+    confirmText: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
 
-  async function postToGL() {
-    const categorized = transactions.filter((t) => t.status === 'categorized');
-    if (categorized.length === 0) {
-      setToast({ message: 'No categorized transactions to post', type: 'danger' });
-      return;
-    }
+  async function openPostToGLModal() {
     const isAll = !selectedAccountId || selectedAccountId === 'all';
-    const acctLabel = isAll
-      ? 'all visible accounts'
-      : accounts.find((a) => a.id === selectedAccountId)?.name || 'selected account';
-    const dates = categorized.map((t) => String(t.date).slice(0, 10)).sort();
-    const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
-      ? `${dates[0]} to ${dates[dates.length - 1]}`
-      : dates[0] || 'unknown date';
-    const total = categorized.reduce((s, t) => s + Number(t.amount || 0), 0);
-    const ok = window.confirm(
-      `Post ${categorized.length} categorized transaction(s) to the General Ledger?\n\n` +
-      `Account scope: ${acctLabel}\n` +
-      `Date range: ${dateRange}\n` +
-      `Net total: ${moneySigned(total)}\n\n` +
-      `Only categorized rows in the current view will be posted.`,
-    );
-    if (!ok) return;
+    const accountLabel = isAll
+      ? 'All accounts'
+      : accounts.find((a) => a.id === selectedAccountId)?.name || 'Selected account';
+    setPostGlModal({
+      loading: true,
+      accountLabel,
+      ids: [],
+      count: 0,
+      dateRange: '—',
+      netTotal: 0,
+      error: null,
+    });
+    try {
+      const params = new URLSearchParams({ status: 'categorized', limit: '500' });
+      if (!isAll) params.set('accountId', selectedAccountId);
+      const res = await fetchWithTenantHeaders(`/api/transactions?${params.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to load categorized transactions');
+      const rows: Transaction[] = Array.isArray(json.data) ? json.data : [];
+      const dates = rows.map((t) => String(t.date).slice(0, 10)).sort();
+      const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
+        ? `${dates[0]} to ${dates[dates.length - 1]}`
+        : dates[0] || '—';
+      const netTotal = rows.reduce((s, t) => s + Number(t.amount || 0), 0);
+      setPostGlModal({
+        loading: false,
+        accountLabel,
+        ids: rows.map((t) => t.id),
+        count: rows.length,
+        dateRange,
+        netTotal,
+        error: null,
+      });
+    } catch (e: any) {
+      setPostGlModal((prev) => prev ? { ...prev, loading: false, error: e?.message || 'Failed to preview transactions' } : null);
+    }
+  }
 
+  async function confirmPostToGL() {
+    if (!postGlModal || postGlModal.ids.length === 0) return;
     setPostingGL(true);
     try {
       const res = await fetchWithTenantHeaders('/api/transactions/post-gl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transactionIds: categorized.map((t) => t.id) }),
+        body: JSON.stringify({ transactionIds: postGlModal.ids }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Failed to post to GL');
+      setPostGlModal(null);
       setToast({ message: `Posted ${json.data.posted} transactions to General Ledger`, type: 'success' });
       fetchTransactions();
       fetchAccounts();
     } catch (e: any) {
-      setToast({ message: e?.message || 'Failed to post to GL', type: 'danger' });
+      setPostGlModal((prev) => prev ? { ...prev, error: e?.message || 'Failed to post to GL' } : null);
     } finally {
       setPostingGL(false);
     }
@@ -830,45 +874,47 @@ export default function BankingPage() {
     } finally { setSettingBalance(false); }
   }
 
-  async function deleteAllTransactions() {
+  function openDeleteAllModal() {
     const isAllAccounts = !selectedAccountId || selectedAccountId === 'all';
-    const label = isAllAccounts
+    const accountLabel = isAllAccounts
       ? 'ALL transactions across ALL accounts'
       : `ALL transactions in ${accounts.find((a) => a.id === selectedAccountId)?.name || 'this account'}`;
     const dates = transactions.map((t) => String(t.date).slice(0, 10)).sort();
     const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
       ? `${dates[0]} to ${dates[dates.length - 1]}`
       : dates[0] || 'n/a';
-    const total = transactions.reduce((s, t) => s + Number(t.amount || 0), 0);
+    const netTotal = transactions.reduce((s, t) => s + Number(t.amount || 0), 0);
     const reconciledCount = transactions.filter((t) => t.status === 'reconciled').length;
-    const summary =
-      `Delete ${label}?\n\n` +
-      `Visible rows: ${transactions.length}\n` +
-      `Date range: ${dateRange}\n` +
-      `Net total (visible): ${moneySigned(total)}\n` +
-      (reconciledCount > 0
-        ? `Reconciled rows: ${reconciledCount} (protected — bulk delete will be blocked unless voided first)\n`
-        : '') +
-      `\nThis cannot be undone.`;
-    if (isAllAccounts || transactions.length > 10) {
-      const typed = window.prompt(`${summary}\n\nType DELETE to confirm:`);
-      if (typed !== 'DELETE') return;
-    } else if (!window.confirm(summary)) {
-      return;
-    }
+    setDeleteAllModal({
+      isAllAccounts,
+      accountLabel,
+      visibleCount: transactions.length,
+      dateRange,
+      netTotal,
+      reconciledCount,
+      confirmText: '',
+      busy: false,
+      error: null,
+    });
+  }
 
+  async function confirmDeleteAllTransactions() {
+    if (!deleteAllModal || deleteAllModal.confirmText !== 'DELETE') return;
+    setDeleteAllModal((prev) => prev ? { ...prev, busy: true, error: null } : null);
     try {
-      const url = isAllAccounts
+      const url = deleteAllModal.isAllAccounts
         ? '/api/transactions?all=true'
         : `/api/transactions?accountId=${selectedAccountId}`;
       const res = await fetchWithTenantHeaders(url, { method: 'DELETE' });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Delete failed');
+      setDeleteAllModal(null);
       setToast({ message: `Deleted ${json.data.deleted} transaction${json.data.deleted !== 1 ? 's' : ''}.`, type: 'success' });
       fetchTransactions();
       fetchAccounts();
     } catch (e) {
-      setToast({ message: e instanceof Error ? e.message : 'Failed to delete', type: 'danger' });
+      const msg = e instanceof Error ? e.message : 'Failed to delete';
+      setDeleteAllModal((prev) => prev ? { ...prev, busy: false, error: msg } : null);
     }
   }
 
@@ -1508,7 +1554,7 @@ export default function BankingPage() {
           <Button variant="ghost" onClick={() => router.push('/banking/rules')}>
             <Settings2 size={16} /> Manage rules
           </Button>
-          <Button variant="ghost" onClick={postToGL} disabled={postingGL}>
+          <Button variant="ghost" onClick={openPostToGLModal} disabled={postingGL}>
             {postingGL ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />}
             Post to GL
           </Button>
@@ -1809,7 +1855,7 @@ export default function BankingPage() {
         <div className="flex-1" />
         {transactions.length > 0 && (
           <button
-            onClick={deleteAllTransactions}
+            onClick={openDeleteAllModal}
             className="text-xs text-[var(--danger)] hover:underline font-medium px-2 whitespace-nowrap"
             title={selectedAccountId === 'all' ? 'Delete ALL transactions across all accounts' : 'Delete all transactions for this account'}
           >
@@ -1916,36 +1962,61 @@ export default function BankingPage() {
                   </div>
 
                   {/* Category dropdown (select stages a draft; click Accept to save) */}
-                  <div className="w-[170px] flex-none">
-                    {tx.status === 'toreview' ? (
-                      <select
-                        className={cn(
-                          'w-full h-[30px] px-2 text-xs rounded-md border bg-[var(--surface)] text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)]',
-                          pendingCategoryByTx[tx.id] ? 'border-[var(--primary)]' : 'border-[var(--border)]',
-                        )}
-                        value={pendingCategoryByTx[tx.id] ?? ''}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setPendingCategoryByTx((prev) => {
-                            if (!value) {
-                              const next = { ...prev };
-                              delete next[tx.id];
-                              return next;
-                            }
-                            return { ...prev, [tx.id]: value };
-                          });
-                        }}
-                      >
-                        <option value="">Categorize...</option>
-                        {chartAccounts.length === 0 ? (
-                          <option value="" disabled>No categories available</option>
-                        ) : chartAccounts.map((cat) => (
-                          <option key={cat.id} value={cat.id}>
-                            {cat.code} — {cat.name} ({cat.type})
-                          </option>
-                        ))}
-                      </select>
-                    ) : tx.category ? (
+                  <div className="w-[185px] flex-none">
+                    {tx.status === 'toreview' ? (() => {
+                      const rawDraft = pendingCategoryByTx[tx.id] ?? '';
+                      const validDraft = rawDraft && chartAccounts.some((c) => c.id === rawDraft) ? rawDraft : '';
+                      return (
+                        <div className="flex items-center gap-1">
+                          <select
+                            aria-label={`Category for ${tx.merchant || tx.description}`}
+                            className={cn(
+                              'w-full h-[30px] px-2 text-xs rounded-md border bg-[var(--surface)] text-[var(--text-strong)] focus:outline-none focus:border-[var(--border-focus)]',
+                              validDraft ? 'border-[var(--primary)]' : 'border-[var(--border)]',
+                            )}
+                            value={validDraft}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value.trim();
+                              setPendingCategoryByTx((prev) => {
+                                if (!value || !chartAccounts.some((c) => c.id === value)) {
+                                  if (!(tx.id in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                }
+                                return { ...prev, [tx.id]: value };
+                              });
+                            }}
+                          >
+                            <option value="">Categorize...</option>
+                            {chartAccounts.length === 0 ? (
+                              <option value="" disabled>No categories available</option>
+                            ) : chartAccounts.map((cat) => (
+                              <option key={cat.id} value={cat.id}>
+                                {cat.code} — {cat.name} ({cat.type})
+                              </option>
+                            ))}
+                          </select>
+                          {validDraft && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingCategoryByTx((prev) => {
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                })
+                              }
+                              className="w-[24px] h-[28px] shrink-0 grid place-items-center rounded border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-strong)]"
+                              title="Clear selected category"
+                              aria-label="Clear selected category"
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })() : tx.category ? (
                       <span className="inline-flex items-center gap-[6px] text-xs font-mono text-[var(--text-muted)] truncate max-w-full" title={`${tx.category.code} — ${tx.category.name}`}>
                         <span className="w-[7px] h-[7px] rounded-full bg-[var(--primary)] flex-none" />
                         <span className="truncate">{tx.category.code} — {tx.category.name}</span>
@@ -1992,30 +2063,34 @@ export default function BankingPage() {
                           className="text-xs px-2 h-[28px] rounded-md border border-[var(--border)]"
                           title="Restore to To Review">Restore</button>
                       )}
-                      {tx.status === 'toreview' && (
-                        <>
-                          <button
-                            onClick={() => excludeTransaction(tx.id, 'Personal')}
-                            className="w-[28px] h-[28px] grid place-items-center rounded-md border border-[var(--border)] text-[var(--text-faint)] hover:text-[var(--danger)] hover:border-[var(--danger)] transition-colors"
-                            title="Exclude"
-                          >
-                            <X size={13} />
-                          </button>
-                          <button
-                            onClick={() => categorizeTransaction(tx.id, pendingCategoryByTx[tx.id] || '', tx.merchant || tx.description)}
-                            disabled={!pendingCategoryByTx[tx.id]}
-                            className={cn(
-                              'w-[28px] h-[28px] grid place-items-center rounded-md border transition-colors',
-                              pendingCategoryByTx[tx.id]
-                                ? 'border-[var(--success)] bg-[var(--success)]/10 text-[var(--success)] hover:bg-[var(--success)] hover:text-white'
-                                : 'border-[var(--border)] text-[var(--text-faint)] opacity-45 cursor-not-allowed',
-                            )}
-                            title={pendingCategoryByTx[tx.id] ? 'Accept selected category' : 'Select a category first'}
-                          >
-                            <Check size={13} />
-                          </button>
-                        </>
-                      )}
+                      {tx.status === 'toreview' && (() => {
+                        const rawDraft = pendingCategoryByTx[tx.id] ?? '';
+                        const validDraft = rawDraft && chartAccounts.some((c) => c.id === rawDraft) ? rawDraft : '';
+                        return (
+                          <>
+                            <button
+                              onClick={() => excludeTransaction(tx.id, 'Personal')}
+                              className="w-[28px] h-[28px] grid place-items-center rounded-md border border-[var(--border)] text-[var(--text-faint)] hover:text-[var(--danger)] hover:border-[var(--danger)] transition-colors"
+                              title="Exclude"
+                            >
+                              <X size={13} />
+                            </button>
+                            <button
+                              onClick={() => { if (validDraft) categorizeTransaction(tx.id, validDraft, tx.merchant || tx.description); }}
+                              disabled={!validDraft}
+                              className={cn(
+                                'w-[28px] h-[28px] grid place-items-center rounded-md border transition-colors',
+                                validDraft
+                                  ? 'border-[var(--success)] bg-[var(--success)]/10 text-[var(--success)] hover:bg-[var(--success)] hover:text-white'
+                                  : 'border-[var(--border)] text-[var(--text-faint)] opacity-45 cursor-not-allowed',
+                              )}
+                              title={validDraft ? 'Accept selected category' : 'Select a category first'}
+                            >
+                              <Check size={13} />
+                            </button>
+                          </>
+                        );
+                      })()}
                       <button
                         onClick={() => deleteTransaction(tx.id)}
                         className="w-[28px] h-[28px] grid place-items-center rounded-md border border-[var(--border)] text-[var(--text-faint)] hover:text-[var(--danger)] hover:border-[var(--danger)] transition-colors"
@@ -2233,6 +2308,141 @@ export default function BankingPage() {
         
 </div>
       )}
+      {postGlModal && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="post-gl-modal-title"
+          onClick={() => !postingGL && setPostGlModal(null)}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="post-gl-modal-title" className="text-base font-semibold text-[var(--text-strong)]">
+              Post categorized transactions to General Ledger
+            </h3>
+            {postGlModal.loading ? (
+              <div className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]">
+                <Loader2 size={16} className="animate-spin" /> Loading categorized transactions…
+              </div>
+            ) : (
+              <>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs font-mono space-y-1">
+                  <div>Account scope: <strong>{postGlModal.accountLabel}</strong></div>
+                  <div>Categorized transactions to post: <strong>{postGlModal.count}</strong></div>
+                  <div>Date range: <strong>{postGlModal.dateRange}</strong></div>
+                  <div>Net total: <strong>{moneySigned(postGlModal.netTotal)}</strong></div>
+                </div>
+                {postGlModal.count === 0 ? (
+                  <p className="text-sm text-[var(--text-muted)]">
+                    No categorized transactions are ready to post for this scope. Categorize and accept transactions first.
+                  </p>
+                ) : (
+                  <p className="text-sm text-[var(--text-muted)]">
+                    Only the <strong>{postGlModal.count}</strong> categorized transaction{postGlModal.count === 1 ? '' : 's'} above will be posted to the General Ledger. Uncategorized (To Review) rows will not be posted.
+                  </p>
+                )}
+              </>
+            )}
+            {postGlModal.error && (
+              <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">
+                {postGlModal.error}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={postingGL}
+                onClick={() => setPostGlModal(null)}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={postingGL || postGlModal.loading || postGlModal.count === 0}
+                onClick={confirmPostToGL}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {postingGL ? 'Posting…' : `Post ${postGlModal.count} to GL`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteAllModal && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="banking-delete-all-title"
+          onClick={() => !deleteAllModal.busy && setDeleteAllModal(null)}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-lg w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="banking-delete-all-title" className="text-base font-semibold text-[var(--danger)]">
+              Delete {deleteAllModal.accountLabel}?
+            </h3>
+            <p className="text-sm text-[var(--text-muted)]">
+              This permanently removes unposted bank transactions in this scope and cannot be undone. Reconciled/posted rows are protected on the server (void/reverse them individually instead).
+            </p>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs font-mono space-y-1">
+              <div>Scope: <strong>{deleteAllModal.accountLabel}</strong></div>
+              <div>Visible rows: <strong>{deleteAllModal.visibleCount}</strong></div>
+              <div>Date range (visible): <strong>{deleteAllModal.dateRange}</strong></div>
+              <div>Net total (visible): <strong>{moneySigned(deleteAllModal.netTotal)}</strong></div>
+              {deleteAllModal.reconciledCount > 0 && (
+                <div className="text-[var(--warning,#d97706)]">
+                  Reconciled rows in view: <strong>{deleteAllModal.reconciledCount}</strong> (protected — bulk delete will be blocked)
+                </div>
+              )}
+            </div>
+            {deleteAllModal.error && (
+              <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">
+                {deleteAllModal.error}
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="banking-delete-all-input" className="text-xs font-medium text-[var(--text-strong)]">
+                Type <span className="font-mono font-bold">DELETE</span> to confirm
+              </label>
+              <input
+                id="banking-delete-all-input"
+                type="text"
+                className="input mt-1 font-mono"
+                value={deleteAllModal.confirmText}
+                onChange={(e) => setDeleteAllModal((prev) => prev ? { ...prev, confirmText: e.target.value } : null)}
+                placeholder="DELETE"
+                autoComplete="off"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleteAllModal.busy}
+                onClick={() => setDeleteAllModal(null)}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteAllModal.busy || deleteAllModal.confirmText !== 'DELETE'}
+                onClick={confirmDeleteAllTransactions}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--danger)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {deleteAllModal.busy ? 'Deleting…' : 'Delete transactions'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {undoTarget && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/50" role="dialog" aria-modal="true">
           <div className="bg-[var(--surface)] rounded-xl p-6 max-w-md w-[92%] shadow-xl">
