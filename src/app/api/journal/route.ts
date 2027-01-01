@@ -46,19 +46,6 @@ export async function POST(req: NextRequest) {
       if (guardError) return guardError;
     }
 
-    const taxAccounts = await loadSimpleTaxAccounts(companyId);
-    const taxControlCheck = validateManualJournalTaxControlLines(lines, taxAccounts);
-    if (!taxControlCheck.ok) {
-      return NextResponse.json(
-        {
-          error: taxControlCheck.message,
-          code: 'MANUAL_TAX_DETAIL_REQUIRED',
-          missingAccounts: taxControlCheck.missingAccounts,
-        },
-        { status: 400 },
-      );
-    }
-
     // Filed-period hard lock: reject a tax-affecting entry dated inside
     // a filed GST/HST period (a line on a resolved tax account, or a
     // line carrying a tax spec that expansion would land on one).
@@ -71,6 +58,19 @@ export async function POST(req: NextRequest) {
     } catch (e) {
       if (isFiledPeriodLockedError(e)) return NextResponse.json({ error: (e as Error).message, code: 'filed_period_locked' }, { status: 409 });
       throw e;
+    }
+
+    const taxAccounts = await loadSimpleTaxAccounts(companyId);
+    const taxControlCheck = validateManualJournalTaxControlLines(lines, taxAccounts);
+    if (!taxControlCheck.ok) {
+      return NextResponse.json(
+        {
+          error: taxControlCheck.message,
+          code: 'MANUAL_TAX_DETAIL_REQUIRED',
+          missingAccounts: taxControlCheck.missingAccounts,
+        },
+        { status: 400 },
+      );
     }
 
     // Phase 1: expand tax-tagged lines (inclusive) into net + tax lines.
