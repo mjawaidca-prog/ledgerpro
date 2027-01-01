@@ -10,7 +10,7 @@ import { format, startOfMonth, subMonths, endOfMonth, startOfQuarter } from 'dat
 import { ArrowLeft, TrendingUp, TrendingDown, Loader2, Calendar, Printer } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod, localTodayYmd, priorFiscalYearRange } from '@/lib/report-format';
+import { formatReportPeriod, formatYearMonthShort, lastDayOfYearMonth, localTodayYmd, priorFiscalYearRange } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 
@@ -180,7 +180,7 @@ export default function CashFlowPage() {
       </div>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <Card><CardBody className="p-4"><div className="text-xs text-[var(--text-muted)]">Cash from Customers</div><div className="text-lg font-mono font-bold text-[var(--success)] mt-1">{money(data.summary.cashFromCustomers)}</div></CardBody></Card>
         <Card><CardBody className="p-4"><div className="text-xs text-[var(--text-muted)]">Paid to Vendors</div><div className="text-lg font-mono font-bold text-[var(--danger)] mt-1">{money(data.summary.cashPaidToVendors)}</div></CardBody></Card>
         <Card><CardBody className="p-4"><div className="text-xs text-[var(--text-muted)]">Operating Inflows</div><div className="text-lg font-mono font-bold text-[var(--success)] mt-1">{money(data.summary.operatingInflows)}</div></CardBody></Card>
@@ -192,16 +192,24 @@ export default function CashFlowPage() {
         <CardHeader><h2 className="text-lg font-semibold text-[var(--text-strong)]">Monthly Cash Flow</h2></CardHeader>
         <CardBody>
           <div className="space-y-2">
-            {data.monthly.map((m) => (
-              <div key={m.month} onClick={() => router.push(`/reports/general-ledger?start=${m.month}-01&end=${m.month}-28`)} className="flex items-center gap-3 cursor-pointer hover:bg-[var(--primary-soft)] rounded px-1 py-0.5 transition-colors group">
-                <div className="w-10 text-xs text-[var(--text-muted)] text-right shrink-0">{new Date(m.month + '-01').toLocaleDateString('en-US', { month: 'short' })}</div>
-                <div className="flex-1 flex gap-0.5 h-6">
-                  <div className="bg-[var(--success)] rounded-l-sm h-full transition-all" style={{ width: `${(m.inflow / maxAbs) * 100}%`, minWidth: m.inflow > 0 ? '2px' : '0' }} title={`Inflow: ${money(m.inflow)}`} />
-                  <div className="bg-[var(--danger)] rounded-r-sm h-full transition-all" style={{ width: `${(m.outflow / maxAbs) * 100}%`, minWidth: m.outflow > 0 ? '2px' : '0' }} title={`Outflow: ${money(m.outflow)}`} />
+            {(() => {
+              const years = new Set(data.monthly.map((m) => m.month.slice(0, 4)));
+              const includeYear = years.size > 1;
+              return data.monthly.map((m) => (
+                <div
+                  key={m.month}
+                  onClick={() => router.push(`/reports/general-ledger?start=${m.month}-01&end=${lastDayOfYearMonth(m.month)}`)}
+                  className="flex items-center gap-3 cursor-pointer hover:bg-[var(--primary-soft)] rounded px-1 py-0.5 transition-colors group"
+                >
+                  <div className="w-16 text-xs text-[var(--text-muted)] text-right shrink-0">{formatYearMonthShort(m.month, includeYear)}</div>
+                  <div className="flex-1 flex gap-0.5 h-6">
+                    <div className="bg-[var(--success)] rounded-l-sm h-full transition-all" style={{ width: `${(m.inflow / maxAbs) * 100}%`, minWidth: m.inflow > 0 ? '2px' : '0' }} title={`Inflow: ${money(m.inflow)}`} />
+                    <div className="bg-[var(--danger)] rounded-r-sm h-full transition-all" style={{ width: `${(m.outflow / maxAbs) * 100}%`, minWidth: m.outflow > 0 ? '2px' : '0' }} title={`Outflow: ${money(m.outflow)}`} />
+                  </div>
+                  <div className={cn('w-24 text-xs font-mono text-right', m.net >= 0 ? 'text-[var(--success)]' : 'text-[var(--danger)]')}>{money(m.net, true)}</div>
                 </div>
-                <div className={cn('w-24 text-xs font-mono text-right', m.net >= 0 ? 'text-[var(--success)]' : 'text-[var(--danger)]')}>{money(m.net, true)}</div>
-              </div>
-            ))}
+              ));
+            })()}
           </div>
           <div className="flex items-center gap-4 mt-4 text-xs text-[var(--text-muted)] justify-center">
             <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-[var(--success)]" /> Inflow</span>

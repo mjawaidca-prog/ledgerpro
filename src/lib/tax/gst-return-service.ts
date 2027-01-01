@@ -95,54 +95,100 @@ async function activeGstRegistration(companyId: string) {
  * anchored on its validFrom month/day; without a registration, the
  * company's current fiscal year (via the Phase 0 fiscal-year helpers).
  */
+/**
+ * Pure CRA GST/HST filing period resolver for any company, frequency, and fiscal year.
+ *
+ * General CRA rules (RC4022 / Excise Tax Act s. 245):
+ * - Monthly: exact calendar month `[YYYY-MM-01, lastDayOfMonth]` (handles 28/29/30/31-day months).
+ * - Quarterly: 3-month fiscal quarters anchored on the company's fiscal year start month
+ *   (or recurring anchor after a manual firstFiscalYearEnd; falls back to registration validFrom
+ *   when no fiscalYearStart exists), using UTC calendar math so year rollovers and leap years
+ *   never produce invalid dates, gaps, or overlaps.
+ * - Annual: follows the company's corporate fiscal year (`fiscalYearStart` + optional
+ *   `firstFiscalYearEnd`) whenever `fiscalYearStart` is configured, so a GST registration
+ *   date offset by a day (e.g. Oct 2 vs Oct 1) never shifts the reporting period off the FY.
+ */
+export function computeGstPeriodContaining(input: {
+  dateStr: string;
+  filingFrequency?: string | null;
+  fiscalYearStart?: Date | string | null;
+  firstFiscalYearEnd?: Date | string | null;
+  registrationValidFrom?: Date | string | null;
+}): { start: string; end: string } {
+  const { dateStr, filingFrequency, fiscalYearStart, firstFiscalYearEnd, registrationValidFrom } = input;
+  const date = new Date(dateStr.slice(0, 10) + 'T00:00:00Z');
+  const y = date.getUTCFullYear();
+  const m = date.getUTCMonth() + 1;
+
+  const firstYear = fiscalYearStart
+    ? firstFiscalYearOf(fiscalYearStart, firstFiscalYearEnd ?? null)
+    : null;
+
+  const utcLastDayOfMonth = (year: number, month1: number): string => {
+    const d = new Date(Date.UTC(year, month1, 0));
+    return toYmd(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  };
+
+  if (filingFrequency === 'monthly') {
+    return {
+      start: toYmd(y, m, 1),
+      end: utcLastDayOfMonth(y, m),
+    };
+  }
+
+  if (filingFrequency === 'quarterly') {
+    // Anchor fiscal quarters on the company's recurring fiscal start month when available,
+    // else the registration's validFrom month, else January.
+    let anchorMonth = 1;
+    if (firstYear) {
+      const endParts = firstYear.end.split('-').map(Number);
+      const next = new Date(Date.UTC(endParts[0], endParts[1] - 1, endParts[2] + 1));
+      anchorMonth = next.getUTCMonth() + 1;
+    } else if (fiscalYearStart) {
+      anchorMonth = anchorMonthDay(fiscalYearStart).month;
+    } else if (registrationValidFrom) {
+      anchorMonth = anchorMonthDay(registrationValidFrom).month;
+    }
+    const offset = ((m - anchorMonth) % 3 + 3) % 3;
+    const qStart = new Date(Date.UTC(y, m - 1 - offset, 1));
+    const qEnd = new Date(Date.UTC(qStart.getUTCFullYear(), qStart.getUTCMonth() + 3, 0));
+    return {
+      start: toYmd(qStart.getUTCFullYear(), qStart.getUTCMonth() + 1, qStart.getUTCDate()),
+      end: toYmd(qEnd.getUTCFullYear(), qEnd.getUTCMonth() + 1, qEnd.getUTCDate()),
+    };
+  }
+
+  if (filingFrequency === 'annual') {
+    if (fiscalYearStart) {
+      const fyAnchor = anchorMonthDay(fiscalYearStart);
+      const range = fiscalYearRangeContaining(fyAnchor, dateStr.slice(0, 10), firstYear);
+      return { start: range.start, end: range.end };
+    }
+    if (registrationValidFrom) {
+      const regAnchor = anchorMonthDay(registrationValidFrom);
+      const range = fiscalYearRangeContaining(regAnchor, dateStr.slice(0, 10), null);
+      return { start: range.start, end: range.end };
+    }
+  }
+
+  const anchor = anchorMonthDay(fiscalYearStart ?? new Date(Date.UTC(y, 0, 1)));
+  const range = fiscalYearRangeContaining(anchor, dateStr.slice(0, 10), firstYear);
+  return { start: range.start, end: range.end };
+}
+
 /** The filing period (registration frequency, else fiscal year) containing `dateStr`. */
 async function periodContaining(companyId: string, dateStr: string): Promise<{ start: string; end: string }> {
-  const date = new Date(dateStr + 'T00:00:00Z');
   const [registration, company] = await Promise.all([
     activeGstRegistration(companyId),
     db.company.findUnique({ where: { id: companyId }, select: { fiscalYearStart: true, firstFiscalYearEnd: true } }),
   ]);
-  const y = date.getUTCFullYear();
-  const m = date.getUTCMonth() + 1;
-  const firstYear = company?.fiscalYearStart
-    ? firstFiscalYearOf(company.fiscalYearStart, company.firstFiscalYearEnd ?? null)
-    : null;
-  if (registration) {
-    const anchor = registration.validFrom;
-    const am = anchor.getUTCMonth() + 1;
-    const ad = anchor.getUTCDate();
-    if (registration.filingFrequency === 'monthly') {
-      return { start: toYmd(y, m, 1), end: toYmd(y, m + 1, 0) };
-    }
-    if (registration.filingFrequency === 'quarterly') {
-      // Quarters anchored on the registration's start month.
-      const offset = ((m - am) % 3 + 3) % 3;
-      const qStartMonth = m - offset;
-      const start = toYmd(y, qStartMonth, 1);
-      const end = toYmd(y, qStartMonth + 3, 0);
-      return { start, end };
-    }
-    if (registration.filingFrequency === 'annual') {
-      // CRA annual GST/HST reporting periods follow the corporate fiscal year.
-      // When the company has an explicit manual firstFiscalYearEnd (e.g. Oct 2 -> Sep 30,
-      // recurring Oct 1 -> Sep 30), honour it so GST periods never drift 1 day off the FY.
-      if (firstYear && company?.fiscalYearStart) {
-        const fyAnchor = anchorMonthDay(company.fiscalYearStart);
-        const range = fiscalYearRangeContaining(fyAnchor, dateStr, firstYear);
-        return { start: range.start, end: range.end };
-      }
-      const startThisYear = toYmd(y, am, ad);
-      const start = dateStr >= startThisYear ? startThisYear : toYmd(y - 1, am, ad);
-      // Annual period: [start, start + 1 year − 1 day].
-      const startDate = new Date(start + 'T00:00:00Z');
-      startDate.setUTCFullYear(startDate.getUTCFullYear() + 1);
-      const end = addDays(day(startDate), -1);
-      return { start, end };
-    }
-  }
-  const anchor = anchorMonthDay(company?.fiscalYearStart ?? new Date(Date.UTC(y, 0, 1)));
-  const range = fiscalYearRangeContaining(anchor, dateStr, firstYear);
-  return { start: range.start, end: range.end };
+  return computeGstPeriodContaining({
+    dateStr,
+    filingFrequency: registration?.filingFrequency ?? null,
+    fiscalYearStart: company?.fiscalYearStart ?? null,
+    firstFiscalYearEnd: company?.firstFiscalYearEnd ?? null,
+    registrationValidFrom: registration?.validFrom ?? null,
+  });
 }
 
 export async function defaultGstPeriod(companyId: string, today = new Date()): Promise<{ start: string; end: string }> {
