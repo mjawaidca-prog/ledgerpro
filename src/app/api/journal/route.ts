@@ -109,13 +109,38 @@ export async function GET(req: NextRequest) {
     if (error) return error;
 
     const { searchParams } = new URL(req.url);
-    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1') || 1);
-    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') ?? '20') || 20));
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') ?? '25', 10) || 25));
+    const search = searchParams.get('search')?.trim() || '';
+    const sourceType = searchParams.get('sourceType')?.trim() || '';
+    const from = searchParams.get('from')?.trim() || '';
+    const to = searchParams.get('to')?.trim() || '';
+
+    const where: any = { companyId };
+    if (sourceType && sourceType !== 'all') {
+      where.sourceType = sourceType;
+    }
+    if (from || to) {
+      where.entryDate = {};
+      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+        where.entryDate.gte = new Date(`${from}T00:00:00.000Z`);
+      }
+      if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        where.entryDate.lte = new Date(`${to}T23:59:59.999Z`);
+      }
+    }
+    if (search) {
+      where.OR = [
+        { description: { contains: search, mode: 'insensitive' } },
+        { lines: { some: { glAccountCode: { contains: search, mode: 'insensitive' } } } },
+        { lines: { some: { description: { contains: search, mode: 'insensitive' } } } },
+      ];
+    }
 
     const [entries, total] = await Promise.all([
       db.journalEntry.findMany({
-        where: { companyId },
-        orderBy: { entryDate: 'desc' },
+        where,
+        orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
         include: {
@@ -124,12 +149,12 @@ export async function GET(req: NextRequest) {
           },
         },
       }),
-      db.journalEntry.count({ where: { companyId } }),
+      db.journalEntry.count({ where }),
     ]);
 
     return NextResponse.json({
       data: entries,
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
   } catch (error) {
     console.error('GET /api/journal error:', error);

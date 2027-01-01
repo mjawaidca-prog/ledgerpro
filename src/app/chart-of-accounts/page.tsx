@@ -395,9 +395,11 @@ export default function ChartOfAccountsPage() {
       />
 
       {/* Summary cards */}
-      <div className="grid grid-cols-5 gap-4 mb-5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-5">
         {typeOrder.map((type) => {
           const val = summary[summaryKey[type]];
+          const allInType = grouped[type] || [];
+          const subCount = allInType.filter((a) => Boolean(a.parentCode)).length;
           const colorMap: Record<string, { bg: string; text: string }> = {
             asset: { bg: 'bg-[var(--success-soft)]', text: 'text-[var(--success)]' },
             liability: { bg: 'bg-[var(--warning-soft)]', text: 'text-[var(--warning)]' },
@@ -408,13 +410,15 @@ export default function ChartOfAccountsPage() {
           const cm = colorMap[type];
           return (
             <div key={type} className={cn('rounded-xl p-4 border border-[var(--border)] shadow-[var(--shadow-sm)]', cm.bg)}>
-              <div className="text-micro uppercase tracking-[0.08em] text-[var(--text-muted)] mb-1">{typeLabels[type]}</div>
-              {/* Phase 0.1: signed — the summary can legitimately be negative
-                  (e.g. debit-balance liabilities) and must match the Balance
-                  Sheet's signed totals, not their absolute values. */}
+              <div className="text-micro uppercase tracking-[0.08em] text-[var(--text-muted)] mb-1">
+                {typeLabels[type]}
+                {type === 'equity' && <span className="ml-1 normal-case tracking-normal opacity-80">(incl. current earnings)</span>}
+              </div>
+              {/* Phase 0.1: signed — matches Balance Sheet signed totals. */}
               <div className={cn('font-mono tabular-nums text-xl font-bold', cm.text)}>{moneySigned(val)}</div>
               <div className="text-xs text-[var(--text-muted)] mt-1">
-                {grouped[type]?.filter(a => !a.parentCode).length || 0} accounts
+                {allInType.length} account{allInType.length === 1 ? '' : 's'}
+                {subCount > 0 ? ` (${subCount} sub)` : ''}
               </div>
             </div>
           );
