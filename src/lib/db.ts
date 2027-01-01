@@ -21,6 +21,12 @@ export function reportSlowQuery(model: string | undefined, action: string, durat
 }
 
 function createPrismaClient(): PrismaClient {
+  // Defense-in-depth: never invoke PrismaClient.$extends() inside a browser
+  // bundle (which throws synchronously at module evaluation time and blanks
+  // the page before React or error boundaries can mount).
+  if (typeof window !== 'undefined') {
+    return undefined as unknown as PrismaClient;
+  }
   const client = new PrismaClient().$extends({
     query: {
       $allModels: {

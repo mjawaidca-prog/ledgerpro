@@ -10,7 +10,7 @@ import { format } from 'date-fns';
 import { ArrowLeft, Loader2, Printer } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { ReportHeader } from '@/components/reports/ReportHeader';
-import { formatReportPeriod } from '@/lib/reporting';
+import { formatReportPeriod } from '@/lib/report-format';
 
 interface BillRow {
   id: string;
