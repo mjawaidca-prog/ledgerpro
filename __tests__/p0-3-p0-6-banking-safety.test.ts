@@ -4,14 +4,15 @@ import path from 'path';
 describe('P0-3 & P0-6 — Banking categorize confirmation/undo and explicit import destination', () => {
   const root = path.resolve(__dirname, '..');
 
-  test('P0-3: row dropdown stages draft without auto-saving; Accept saves selected draft and supports Undo + live badge refresh', () => {
+  test('P0-3: row dropdown stages validated draft without auto-saving, clears cleanly on reset/navigation, and supports Undo + live badge refresh', () => {
     const src = fs.readFileSync(path.join(root, 'src/app/banking/page.tsx'), 'utf8');
     // Must NOT blindly accept chartAccounts[0]
     expect(src).not.toContain('categorizeTransaction(tx.id, chartAccounts[0]?.id');
-    // Row dropdown uses pendingCategoryByTx draft
-    expect(src).toContain('value={pendingCategoryByTx[tx.id] ?? \'\'}');
-    // Accept button saves pendingCategoryByTx[tx.id] and is disabled when empty
-    expect(src).toContain('disabled={!pendingCategoryByTx[tx.id]}');
+    // Row dropdown uses validated draft against chartAccounts and clears on filter/account/company change
+    expect(src).toContain('value={validDraft}');
+    expect(src).toContain('disabled={!validDraft}');
+    expect(src).toContain('Clear selected category');
+    expect(src).toContain('setPendingCategoryByTx({});');
     expect(src).toContain('undoLastCategorized');
     // Refreshes account badge counts on categorize & undo
     expect(src).toContain('setLastCategorized');

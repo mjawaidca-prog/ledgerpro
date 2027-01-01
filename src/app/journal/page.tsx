@@ -65,34 +65,43 @@ export default function JournalListPage() {
     }
   }
 
-  async function deleteAllEntries() {
-    const dates = entries.map((e) => String(e.entryDate).slice(0, 10)).sort();
-    const dateRange = dates.length > 1 && dates[0] !== dates[dates.length - 1]
-      ? `${dates[0]} to ${dates[dates.length - 1]}`
-      : dates[0] || 'n/a';
-    const totalDebits = entries.reduce(
-      (sum, e) => sum + e.lines.reduce((s, l) => s + Number(l.debit || 0), 0),
-      0,
-    );
-    const typed = window.prompt(
-      `ADMIN ONLY — permanently delete ALL journal entries?\n\n` +
-      `Visible entries: ${entries.length}\n` +
-      `Date range: ${dateRange}\n` +
-      `Total debits (visible): $${totalDebits.toFixed(2)}\n\n` +
-      `Prefer VOID to preserve the audit trail. Bulk delete removes the trail entirely, reverses ALL balances, and cannot be undone.\n\n` +
-      `Type DELETE ALL to confirm:`,
-    );
-    if (typed !== 'DELETE ALL') return;
+  const [deleteAllModalOpen, setDeleteAllModalOpen] = useState(false);
+  const [deleteAllConfirmText, setDeleteAllConfirmText] = useState('');
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
+
+  function openDeleteAllModal() {
+    setDeleteAllConfirmText('');
+    setDeleteAllError(null);
+    setDeleteAllModalOpen(true);
+  }
+
+  async function confirmDeleteAllEntries() {
+    if (deleteAllConfirmText !== 'DELETE ALL') return;
+    setDeletingAll(true);
+    setDeleteAllError(null);
     try {
       const res = await fetch('/api/journal?all=true', { method: 'DELETE' });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to delete journal entries');
       setEntries([]);
-      alert(`Deleted ${json.data.deleted} journal entries.`);
+      setDeleteAllModalOpen(false);
+      setDeleteAllConfirmText('');
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'Delete failed');
+      setDeleteAllError(e instanceof Error ? e.message : 'Delete failed');
+    } finally {
+      setDeletingAll(false);
     }
   }
+
+  const journalDates = entries.map((e) => String(e.entryDate).slice(0, 10)).sort();
+  const journalDateRange = journalDates.length > 1 && journalDates[0] !== journalDates[journalDates.length - 1]
+    ? `${journalDates[0]} to ${journalDates[journalDates.length - 1]}`
+    : journalDates[0] || 'n/a';
+  const journalTotalDebits = entries.reduce(
+    (sum, e) => sum + e.lines.reduce((s, l) => s + Number(l.debit || 0), 0),
+    0,
+  );
 
   return (
     <AppShell>
@@ -105,7 +114,7 @@ export default function JournalListPage() {
         </div>
         <div className="flex items-center gap-2">
           {entries.length > 0 && (
-            <Button variant="ghost" onClick={deleteAllEntries} className="text-[var(--danger)]" title="Owner/admin only. Prefer voiding entries — voiding keeps the audit trail; bulk delete does not.">
+            <Button variant="ghost" onClick={openDeleteAllModal} className="text-[var(--danger)]" title="Owner/admin only. Prefer voiding entries — voiding keeps the audit trail; bulk delete does not.">
               Delete All (Admin)
             </Button>
           )}
@@ -182,6 +191,65 @@ export default function JournalListPage() {
           <Button variant="ghost" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
           <span className="text-sm text-[var(--text-muted)]">Page {page} of {totalPages}</span>
           <Button variant="ghost" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>
+      )}
+
+      {deleteAllModalOpen && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="journal-delete-all-title"
+          onClick={() => !deletingAll && setDeleteAllModalOpen(false)}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-lg w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="journal-delete-all-title" className="text-base font-semibold text-[var(--danger)]">
+              Permanently delete ALL journal entries? (Admin only)
+            </h3>
+            <p className="text-sm text-[var(--text-muted)]">
+              LedgerPro&apos;s normal correction path is to <strong>VOID</strong> an entry, which preserves a full audit trail. Bulk delete removes the trail permanently and reverses ALL account balances.
+            </p>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs font-mono space-y-1">
+              <div>Visible entries (current page): <strong>{entries.length}</strong>{totalPages > 1 ? ` (across ${totalPages} pages — deletes ALL company journal entries)` : ''}</div>
+              <div>Date range (visible): <strong>{journalDateRange}</strong></div>
+              <div>Total debits (visible): <strong>{money(journalTotalDebits)}</strong></div>
+            </div>
+            {deleteAllError && (
+              <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">
+                {deleteAllError}
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="journal-delete-all-input" className="text-xs font-medium text-[var(--text-strong)]">
+                Type <span className="font-mono font-bold">DELETE ALL</span> to confirm
+              </label>
+              <input
+                id="journal-delete-all-input"
+                type="text"
+                className="input mt-1 font-mono"
+                value={deleteAllConfirmText}
+                onChange={(e) => setDeleteAllConfirmText(e.target.value)}
+                placeholder="DELETE ALL"
+                autoComplete="off"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="ghost" disabled={deletingAll} onClick={() => setDeleteAllModalOpen(false)}>
+                Cancel
+              </Button>
+              <button
+                type="button"
+                disabled={deletingAll || deleteAllConfirmText !== 'DELETE ALL'}
+                onClick={confirmDeleteAllEntries}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--danger)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {deletingAll ? 'Deleting…' : 'Delete all journal entries'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </AppShell>
