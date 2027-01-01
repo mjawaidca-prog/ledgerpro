@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { anchorMonthDay, fiscalYearRangeContaining, firstFiscalYearOf } from '@/lib/fiscal-year';
+import { formatFiscalYearBadge, localTodayYmd, priorFiscalYearRange } from '@/lib/report-format';
 
 function getCookie(name: string): string | null {
   if (typeof document === 'undefined') return null;
@@ -13,6 +14,9 @@ interface FiscalYearInfo {
   fiscalYearStart: string; // e.g. "2025-10-02"
   fiscalYearEnd: string;   // e.g. "2026-10-01"
   defaultYear: string;     // e.g. "2025" (start year of the default FY — the "FY 2025" label)
+  /** Unambiguous badge: "FY 2026" for calendar year, "FY 2026–27" for split-year companies. */
+  fyLabel: string;
+  lastFyLabel: string;
   loaded: boolean;
 }
 
@@ -29,10 +33,13 @@ interface FiscalYearInfo {
  * old current-FY behaviour if the endpoint is unavailable.
  */
 export function useFiscalYear(): FiscalYearInfo {
+  const initialYear = new Date().getFullYear();
   const [info, setInfo] = useState<FiscalYearInfo>({
     fiscalYearStart: '',
     fiscalYearEnd: '',
-    defaultYear: String(new Date().getFullYear()),
+    defaultYear: String(initialYear),
+    fyLabel: `FY ${initialYear}`,
+    lastFyLabel: `FY ${initialYear - 1}`,
     loaded: false,
   });
 
@@ -46,10 +53,13 @@ export function useFiscalYear(): FiscalYearInfo {
       const def = json.data?.default;
       if (!def) throw new Error('fiscal-defaults empty');
       if (!cancelled) {
+        const prior = priorFiscalYearRange(def.start, def.end);
         setInfo({
           fiscalYearStart: def.start,
           fiscalYearEnd: def.end,
           defaultYear: String(def.labelYear),
+          fyLabel: formatFiscalYearBadge(def.start, def.end, String(def.labelYear)),
+          lastFyLabel: formatFiscalYearBadge(prior.start, prior.end, String(Number(def.labelYear) - 1)),
           loaded: true,
         });
       }
@@ -65,12 +75,15 @@ export function useFiscalYear(): FiscalYearInfo {
         if (active?.fiscalYearStart) {
           const anchor = anchorMonthDay(String(active.fiscalYearStart));
           const firstYear = firstFiscalYearOf(String(active.fiscalYearStart), active.firstFiscalYearEnd ?? null);
-          const today = new Date().toISOString().slice(0, 10);
+          const today = localTodayYmd();
           const current = fiscalYearRangeContaining(anchor, today, firstYear);
+          const prior = priorFiscalYearRange(current.start, current.end);
           setInfo({
             fiscalYearStart: current.start,
             fiscalYearEnd: current.end,
             defaultYear: String(current.labelYear),
+            fyLabel: formatFiscalYearBadge(current.start, current.end, String(current.labelYear)),
+            lastFyLabel: formatFiscalYearBadge(prior.start, prior.end, String(current.labelYear - 1)),
             loaded: true,
           });
         } else {

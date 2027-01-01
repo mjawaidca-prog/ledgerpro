@@ -9,7 +9,7 @@ import { format, startOfMonth, subMonths, endOfMonth, startOfQuarter } from 'dat
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
 import { exportPandL } from '@/lib/export';
-import { parseLocalDate } from '@/lib/report-format';
+import { parseLocalDate, localTodayYmd, priorFiscalYearRange } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 
@@ -101,7 +101,7 @@ export default function ProfitLossPage() {
   const router = useRouter();
   const fy = useFiscalYear();
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = localTodayYmd(now);
 
   // Period state
   type PresetKey = 'this_month' | 'this_quarter' | 'ytd' | 'last_fiscal_year' | 'custom';
@@ -128,6 +128,7 @@ export default function ProfitLossPage() {
   const exportDd = useDropdown();
 
   const hadInitialUrlDate = useRef(false);
+  const [fyApplied, setFyApplied] = useState(false);
   // Init from URL (?start=&end=) so shared links/reloads keep the range.
   useEffect(() => {
     const s = readReportDateParam('start');
@@ -135,18 +136,22 @@ export default function ProfitLossPage() {
     if (s && e) {
       hadInitialUrlDate.current = true;
       setStartDate(s); setEndDate(e); setCustomStart(s); setCustomEnd(e); setPreset('custom');
+      setFyApplied(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (fy.loaded || hadInitialUrlDate.current) syncReportDateParams({ start: startDate, end: endDate });
-  }, [startDate, endDate, fy.loaded]);
+    if (fyApplied || hadInitialUrlDate.current) syncReportDateParams({ start: startDate, end: endDate });
+  }, [startDate, endDate, fyApplied]);
 
   // Init from fiscal year
   useEffect(() => {
-    if (fy.loaded && preset === 'ytd' && !hadInitialUrlDate.current) {
-      setStartDate(fy.fiscalYearStart || `${now.getFullYear()}-01-01`);
-      setEndDate(fy.fiscalYearEnd || today);
+    if (fy.loaded && !hadInitialUrlDate.current) {
+      if (preset === 'ytd') {
+        setStartDate(fy.fiscalYearStart || `${now.getFullYear()}-01-01`);
+        setEndDate(fy.fiscalYearEnd || today);
+      }
+      setFyApplied(true);
     }
   }, [fy.loaded, fy.fiscalYearStart, fy.fiscalYearEnd]);
 
@@ -168,23 +173,12 @@ export default function ProfitLossPage() {
         s = fy.fiscalYearStart || `${now.getFullYear()}-01-01`;
         e = fy.fiscalYearEnd || today;
         break;
-      case 'last_fiscal_year':
-        if (fy.fiscalYearStart) {
-          const fyStart = parseLocalDate(fy.fiscalYearStart);
-          fyStart.setFullYear(fyStart.getFullYear() - 1);
-          const fyEnd = parseLocalDate(fy.fiscalYearEnd || fy.fiscalYearStart);
-          fyEnd.setFullYear(fyEnd.getFullYear() - 1);
-          // Adjust end: FY end = start + 1 year - 1 day
-          const adjEnd = new Date(fyStart);
-          adjEnd.setFullYear(adjEnd.getFullYear() + 1);
-          adjEnd.setDate(adjEnd.getDate() - 1);
-          s = fyStart.toISOString().slice(0, 10);
-          e = adjEnd.toISOString().slice(0, 10);
-        } else {
-          s = `${now.getFullYear() - 1}-01-01`;
-          e = `${now.getFullYear() - 1}-12-31`;
-        }
+      case 'last_fiscal_year': {
+        const prior = priorFiscalYearRange(fy.fiscalYearStart, fy.fiscalYearEnd, now);
+        s = prior.start;
+        e = prior.end;
         break;
+      }
       case 'custom':
         s = customStart;
         e = customEnd;
@@ -205,6 +199,7 @@ export default function ProfitLossPage() {
 
   // Fetch data
   const fetchData = useCallback(async () => {
+    if (!fyApplied && !hadInitialUrlDate.current) return;
     setLoading(true);
     setError(null);
     try {
@@ -221,7 +216,7 @@ export default function ProfitLossPage() {
     } finally {
       setLoading(false);
     }
-  }, [startDate, endDate, compareMode]);
+  }, [startDate, endDate, compareMode, fyApplied]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 

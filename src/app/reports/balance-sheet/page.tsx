@@ -8,7 +8,7 @@ import { moneySigned } from '@/lib/money';
 import { format } from 'date-fns';
 import { ArrowLeft, Loader2, Printer, Download, ChevronDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useFiscalYear } from '@/hooks/useFiscalYear';
-import { parseLocalDate } from '@/lib/report-format';
+import { parseLocalDate, localTodayYmd } from '@/lib/report-format';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
 import { readReportDateParam, syncReportDateParams } from '@/lib/report-date';
 import { exportBalanceSheet } from '@/lib/export';
@@ -80,9 +80,9 @@ function SectionTotal({ label, total, priorTotal, hasComparison, cmp }: { label:
 export default function BalanceSheetPage() {
   const router = useRouter();
   const fy = useFiscalYear();
-  const now = new Date(); const today = now.toISOString().slice(0, 10);
+  const now = new Date(); const today = localTodayYmd(now);
   const fyEnd = fy.fiscalYearEnd ? parseLocalDate(fy.fiscalYearEnd) : new Date(now.getFullYear(), 11, 31);
-  const fyLabel = fy.defaultYear ? `FY ${fy.defaultYear}` : 'FY';
+  const fyLabel = fy.fyLabel;
 
   const [asOf, setAsOf] = useState(fy.fiscalYearEnd || today);
   const [preset, setPreset] = useState('fy_end');
@@ -94,26 +94,32 @@ export default function BalanceSheetPage() {
   const periodDd = useDropdown(); const compareDd = useDropdown(); const exportDd = useDropdown();
 
   const hadInitialUrlDate = useRef(false);
+  const [fyApplied, setFyApplied] = useState(false);
   useEffect(() => {
     const urlAsOf = readReportDateParam('asOf');
     if (urlAsOf) {
       hadInitialUrlDate.current = true;
       setAsOf(urlAsOf);
       setPreset('custom');
+      setFyApplied(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (fy.loaded || hadInitialUrlDate.current) syncReportDateParams({ asOf });
-  }, [asOf, fy.loaded]);
+    if (fyApplied || hadInitialUrlDate.current) syncReportDateParams({ asOf });
+  }, [asOf, fyApplied]);
   useEffect(() => {
-    if (fy.loaded && fy.fiscalYearEnd && !hadInitialUrlDate.current) {
-      setAsOf(fy.fiscalYearEnd);
-      setPreset('fy_end');
+    if (fy.loaded && !hadInitialUrlDate.current) {
+      if (fy.fiscalYearEnd) {
+        setAsOf(fy.fiscalYearEnd);
+        setPreset('fy_end');
+      }
+      setFyApplied(true);
     }
   }, [fy.loaded, fy.fiscalYearEnd]);
 
   const fetchData = useCallback(async () => {
+    if (!fyApplied && !hadInitialUrlDate.current) return;
     setLoading(true); setError(null);
     try {
       const res = await fetch(`/api/reports/balance-sheet?asOf=${asOf}&compare=${compareMode}`);
@@ -125,7 +131,7 @@ export default function BalanceSheetPage() {
       setData(json.data);
     } catch (err: any) { setError(err?.message || 'Failed to load Balance Sheet'); }
     finally { setLoading(false); }
-  }, [asOf, compareMode]);
+  }, [asOf, compareMode, fyApplied]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 

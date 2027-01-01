@@ -11,7 +11,7 @@ import {
 } from './gst-return';
 import { loadSimpleTaxAccounts } from './accounts';
 import { buildGstWorksheet, type GstWorksheet } from './gst-worksheet';
-import { anchorMonthDay, fiscalYearRangeContaining, toYmd } from '@/lib/fiscal-year';
+import { anchorMonthDay, firstFiscalYearOf, fiscalYearRangeContaining, toYmd } from '@/lib/fiscal-year';
 import { TaxPostingError } from './posting-service';
 
 const day = (d: Date): string => d.toISOString().slice(0, 10);
@@ -98,9 +98,15 @@ async function activeGstRegistration(companyId: string) {
 /** The filing period (registration frequency, else fiscal year) containing `dateStr`. */
 async function periodContaining(companyId: string, dateStr: string): Promise<{ start: string; end: string }> {
   const date = new Date(dateStr + 'T00:00:00Z');
-  const registration = await activeGstRegistration(companyId);
+  const [registration, company] = await Promise.all([
+    activeGstRegistration(companyId),
+    db.company.findUnique({ where: { id: companyId }, select: { fiscalYearStart: true, firstFiscalYearEnd: true } }),
+  ]);
   const y = date.getUTCFullYear();
   const m = date.getUTCMonth() + 1;
+  const firstYear = company?.fiscalYearStart
+    ? firstFiscalYearOf(company.fiscalYearStart, company.firstFiscalYearEnd ?? null)
+    : null;
   if (registration) {
     const anchor = registration.validFrom;
     const am = anchor.getUTCMonth() + 1;
@@ -117,6 +123,14 @@ async function periodContaining(companyId: string, dateStr: string): Promise<{ s
       return { start, end };
     }
     if (registration.filingFrequency === 'annual') {
+      // CRA annual GST/HST reporting periods follow the corporate fiscal year.
+      // When the company has an explicit manual firstFiscalYearEnd (e.g. Oct 2 -> Sep 30,
+      // recurring Oct 1 -> Sep 30), honour it so GST periods never drift 1 day off the FY.
+      if (firstYear && company?.fiscalYearStart) {
+        const fyAnchor = anchorMonthDay(company.fiscalYearStart);
+        const range = fiscalYearRangeContaining(fyAnchor, dateStr, firstYear);
+        return { start: range.start, end: range.end };
+      }
       const startThisYear = toYmd(y, am, ad);
       const start = dateStr >= startThisYear ? startThisYear : toYmd(y - 1, am, ad);
       // Annual period: [start, start + 1 year − 1 day].
@@ -126,9 +140,8 @@ async function periodContaining(companyId: string, dateStr: string): Promise<{ s
       return { start, end };
     }
   }
-  const company = await db.company.findUnique({ where: { id: companyId }, select: { fiscalYearStart: true } });
   const anchor = anchorMonthDay(company?.fiscalYearStart ?? new Date(Date.UTC(y, 0, 1)));
-  const range = fiscalYearRangeContaining(anchor, dateStr);
+  const range = fiscalYearRangeContaining(anchor, dateStr, firstYear);
   return { start: range.start, end: range.end };
 }
 

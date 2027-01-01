@@ -70,12 +70,26 @@ describe('defaultGstPeriod — activity-aware', () => {
 
   it('falls back to latest general/revenue activity when tax accounts are empty (Agha, Dec 31 MST / Jan 1 UTC)', async () => {
     registrationFindFirst.mockResolvedValue(null);
-    companyFindUnique.mockResolvedValue({ fiscalYearStart: new Date('2026-01-01T00:00:00Z') });
+    companyFindUnique.mockResolvedValue({ fiscalYearStart: new Date('2026-01-01T00:00:00Z'), firstFiscalYearEnd: null });
     // First call (tax accounts) returns null; fallback (latest journal entry) returns Dec 2026.
     journalFindFirst
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ entryDate: new Date('2026-12-20T00:00:00Z') });
     const p = await defaultGstPeriod('co-agha', new Date('2027-01-01T04:00:00Z'));
     expect(p).toEqual({ start: '2026-01-01', end: '2026-12-31' });
+  });
+
+  it('aligns annual GST period with manual firstFiscalYearEnd (Muja Oct 2-Sep 30 & recurring Oct 1-Sep 30)', async () => {
+    companyFindUnique.mockResolvedValue({
+      fiscalYearStart: new Date('2025-10-02T00:00:00Z'),
+      firstFiscalYearEnd: new Date('2026-09-30T00:00:00Z'),
+    });
+    journalFindFirst.mockResolvedValue({ entryDate: new Date('2026-09-29T00:00:00Z') });
+    const first = await defaultGstPeriod('co-muja', new Date('2026-12-31T12:00:00Z'));
+    expect(first).toEqual({ start: '2025-10-02', end: '2026-09-30' });
+
+    journalFindFirst.mockResolvedValue({ entryDate: new Date('2026-11-15T00:00:00Z') });
+    const second = await defaultGstPeriod('co-muja', new Date('2026-12-31T12:00:00Z'));
+    expect(second).toEqual({ start: '2026-10-01', end: '2027-09-30' });
   });
 });
