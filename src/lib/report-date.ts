@@ -49,8 +49,12 @@ export function applyReportDateInput(value: string, apply: (date: string) => voi
 /** Read a validated date query param from the current URL (client only). */
 export function readReportDateParam(name: string): string | null {
   if (typeof window === 'undefined') return null;
-  const value = new URLSearchParams(window.location.search).get(name);
-  return isCompleteReportDate(value) ? value : null;
+  try {
+    const value = new URLSearchParams(window.location.search).get(name);
+    return isCompleteReportDate(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -60,14 +64,18 @@ export function readReportDateParam(name: string): string | null {
  */
 export function syncReportDateParams(params: Record<string, string>): void {
   if (typeof window === 'undefined') return;
-  const url = new URL(window.location.href);
-  let changed = false;
-  for (const [name, value] of Object.entries(params)) {
-    if (!isCompleteReportDate(value)) continue;
-    if (url.searchParams.get(name) !== value) {
-      url.searchParams.set(name, value);
-      changed = true;
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const [name, value] of Object.entries(params)) {
+      if (!isCompleteReportDate(value)) continue;
+      if (url.searchParams.get(name) !== value) {
+        url.searchParams.set(name, value);
+        changed = true;
+      }
     }
+    if (changed) window.history.replaceState(window.history.state, '', url.toString());
+  } catch {
+    // Non-fatal: report still renders if history.replaceState is blocked.
   }
-  if (changed) window.history.replaceState(window.history.state, '', url.toString());
 }
