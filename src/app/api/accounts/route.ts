@@ -7,6 +7,7 @@ import {
   isFinancialAccountKind,
 } from '@/lib/default-coa';
 import { getFinancialAccountBalances, countAccountsByGlCode } from '@/lib/accounts';
+import { buildDedicatedGlSpec } from '@/lib/banking/dedicated-gl';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -182,12 +183,12 @@ export async function POST(req: NextRequest) {
 
     await ensureDefaultChartOfAccounts(companyId);
     const requestedGlCode = typeof glAccountCode === 'string' && glAccountCode.trim() ? glAccountCode.trim() : null;
-    const resolvedGlAccountCode = requestedGlCode || await getDefaultFinancialAccountGlCode(companyId, kind);
+    let resolvedGlAccountCode = requestedGlCode || await getDefaultFinancialAccountGlCode(companyId, kind);
 
     if (resolvedGlAccountCode) {
       const linkedAccount = await db.chartOfAccount.findFirst({
         where: { companyId, code: resolvedGlAccountCode, active: true },
-        select: { code: true, type: true, name: true },
+        select: { code: true, type: true, name: true, subType: true, detailType: true, gifiCode: true },
       });
       if (!linkedAccount) {
         return NextResponse.json(
@@ -203,6 +204,41 @@ export async function POST(req: NextRequest) {
           },
           { status: 400 },
         );
+      }
+
+      // P1-4: when no explicit GL code was requested and the default GL is already
+      // linked to another active financial account, auto-provision a dedicated child
+      // GL sub-account (e.g. 1011 under 1010) so each bank/card/loan keeps its own book balance.
+      if (!requestedGlCode && typeof db.financialAccount?.count === 'function') {
+        const alreadyUsed = await db.financialAccount.count({
+          where: { companyId, isActive: true, glAccountCode: resolvedGlAccountCode },
+        });
+        if (alreadyUsed > 0) {
+          const allCodes = await db.chartOfAccount.findMany({
+            where: { companyId },
+            select: { code: true },
+          });
+          const spec = buildDedicatedGlSpec({
+            parent: linkedAccount,
+            financialAccountName: name,
+            existingCodes: allCodes.map((c) => c.code),
+          });
+          const createdSub = await db.chartOfAccount.create({
+            data: {
+              companyId,
+              code: spec.code,
+              name: spec.name,
+              type: spec.type as any,
+              subType: spec.subType as any,
+              detailType: spec.detailType,
+              parentCode: spec.parentCode,
+              gifiCode: spec.gifiCode,
+              description: `Dedicated GL sub-account for ${name}`,
+              active: true,
+            },
+          });
+          resolvedGlAccountCode = createdSub.code;
+        }
       }
     }
 
