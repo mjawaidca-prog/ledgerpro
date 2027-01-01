@@ -110,13 +110,21 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
   const [autoPostExact, setAutoPostExact] = useState(false);
   const [savePreset, setSavePreset] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [accountsList, setAccountsList] = useState<{ id: string; name: string; mask: string | null; glAccountCode: string | null; currency?: string; kind: string }[]>([]);
+  const [destinationConfirmed, setDestinationConfirmed] = useState(false);
 
   useEffect(() => {
     fetchWithTenantHeaders('/api/import-presets')
       .then((r) => r.json())
       .then((json) => setPresets(json.data ?? []))
       .catch(() => {});
+    fetchWithTenantHeaders('/api/accounts')
+      .then((r) => r.json())
+      .then((json) => setAccountsList(Array.isArray(json.data) ? json.data : []))
+      .catch(() => {});
   }, []);
+
+  const currentAccount = accountsList.find((a) => a.id === params.accountId) ?? null;
 
   const addFiles = useCallback((files: FileList | File[]) => {
     const incoming = Array.from(files);
@@ -458,8 +466,44 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
 
           <div className="space-y-4">
             <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-xl)] p-5 space-y-3">
-              <div className="text-[13px] text-[var(--text-muted)]">Into which account</div>
-              <div className="text-sm font-medium text-[var(--text-strong)]">This account</div>
+              <div className="text-[13px] font-medium text-[var(--text-muted)]">Into which account</div>
+              <select
+                aria-label="Import destination account"
+                className="w-full h-[38px] px-3 text-sm font-medium rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)]"
+                value={params.accountId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId && nextId !== params.accountId) {
+                    setDestinationConfirmed(false);
+                    router.push(`/banking/${nextId}/import`);
+                  }
+                }}
+              >
+                {accountsList.length === 0 ? (
+                  <option value={params.accountId}>Loading account details…</option>
+                ) : (
+                  accountsList.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}{a.mask ? ` · ••${a.mask}` : ''}{a.glAccountCode ? ` · GL ${a.glAccountCode}` : ''} · {a.currency || 'CAD'}
+                    </option>
+                  ))
+                )}
+              </select>
+              {currentAccount && (
+                <label className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={destinationConfirmed}
+                    onChange={(e) => setDestinationConfirmed(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I confirm these statements belong to <strong>{currentAccount.name}</strong>
+                    {currentAccount.mask ? ` (••${currentAccount.mask})` : ''}
+                    {currentAccount.glAccountCode ? ` · GL ${currentAccount.glAccountCode}` : ''} ({currentAccount.currency || 'CAD'}).
+                  </span>
+                </label>
+              )}
               <div className="font-mono text-[11px] text-[var(--text-faint)]">
                 {parseData?.rangeStart && parseData?.rangeEnd ? `${parseData.rangeStart} to ${parseData.rangeEnd}` : 'Date range appears after the file is read'}
               </div>
@@ -472,11 +516,11 @@ export default function ImportStatementPage({ params }: { params: { accountId: s
               <button
                 type="button"
                 onClick={readSelected}
-                disabled={busy || checkedFiles.length === 0}
+                disabled={busy || checkedFiles.length === 0 || !destinationConfirmed}
                 className={cn(
                   'block w-full text-center rounded-full text-white text-[13.5px] font-semibold px-5 py-2.5 transition-all',
-                  busy || checkedFiles.length === 0
-                    ? 'bg-[var(--text-faint)] opacity-60'
+                  busy || checkedFiles.length === 0 || !destinationConfirmed
+                    ? 'bg-[var(--text-faint)] opacity-60 cursor-not-allowed'
                     : 'bg-[var(--primary)] hover:bg-[var(--primary-hover)] cursor-pointer active:translate-y-[1px]'
                 )}
               >
