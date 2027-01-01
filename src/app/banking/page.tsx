@@ -1021,7 +1021,7 @@ export default function BankingPage() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed');
-      setToast({ message: `Opening balance set. New balance: ${money(json.data.newBalance)}`, type: 'success' });
+      setToast({ message: `Opening balance set. New balance: ${moneySigned(json.data.newBalance)}`, type: 'success' });
       setOpeningAcctId(null);
       setOpeningAmount('');
       fetchAccounts();

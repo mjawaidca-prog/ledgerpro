@@ -574,7 +574,7 @@ export default function DashboardPage() {
                             className={cn('font-mono text-sm font-bold tabular-nums', acct.balance >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]')}
                             title={acct.sharedGlCount && acct.sharedGlCount > 1 ? `Shared GL ${acct.glAccountCode} balance across ${acct.sharedGlCount} accounts (counted once in Total Cash)` : undefined}
                           >
-                            {money(acct.balance)}
+                            {moneySigned(acct.balance)}
                           </div>
                           {acct.sharedGlCount && acct.sharedGlCount > 1 && (
                             <div className="text-[10px] font-mono text-amber-700 dark:text-amber-300">

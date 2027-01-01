@@ -484,7 +484,7 @@ export default function ChartOfAccountsPage() {
                   'font-mono tabular-nums text-sm font-semibold',
                   typeTotal >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]'
                 )}>
-                  {money(typeTotal)}
+                  {moneySigned(typeTotal)}
                 </span>
               </button>
 
@@ -508,7 +508,7 @@ export default function ChartOfAccountsPage() {
                           'font-mono tabular-nums text-sm font-semibold w-[120px] text-right',
                           Number(parent.balance) >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]'
                         )}>
-                          {money(Number(parent.balance))}
+                          {moneySigned(Number(parent.balance))}
                         </span>
                       </div>
                       {entries
@@ -531,7 +531,7 @@ export default function ChartOfAccountsPage() {
                               'font-mono tabular-nums text-sm font-semibold w-[120px] text-right',
                               Number(child.balance) >= 0 ? 'text-[var(--text-strong)]' : 'text-[var(--danger)]'
                             )}>
-                              {money(Number(child.balance))}
+                              {moneySigned(Number(child.balance))}
                             </span>
                           </div>
                         ))}
