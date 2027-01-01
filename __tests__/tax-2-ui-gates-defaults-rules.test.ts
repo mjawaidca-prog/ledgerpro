@@ -12,7 +12,7 @@ describe('Tax-2: Banking & Manual Journal UI tax gates and defaults', () => {
 
   it('wires Tax Setup completeness warning, smart default tax suggestion, bulk ITC %, and Post-to-GL blank-tax gate in Banking UI', () => {
     const src = read('src/app/banking/page.tsx');
-    expect(src).toContain('assessTaxSetupCompleteness');
+    expect(src).toContain('assessTaxSetupFromApiPayload');
     expect(src).toContain('Tax Setup incomplete:');
     expect(src).toContain('suggestDefaultTaxCode');
     expect(src).toContain('Bulk tax inclusive or exclusive');

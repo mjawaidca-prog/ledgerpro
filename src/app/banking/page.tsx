@@ -24,7 +24,7 @@ import {
   groupCategorizableAccounts,
 } from '@/lib/banking/categorizable-accounts';
 import {
-  assessTaxSetupCompleteness,
+  assessTaxSetupFromApiPayload,
   BANKING_TAX_PRESETS,
   buildBankingTaxStamp,
   getBankingTaxPreset,
@@ -381,6 +381,7 @@ export default function BankingPage() {
   const [pendingCategoryByTx, setPendingCategoryByTx] = useState<Record<string, string>>({});
   const [pendingTaxByTx, setPendingTaxByTx] = useState<Record<string, string>>({});
   const [pendingRecoveryByTx, setPendingRecoveryByTx] = useState<Record<string, number>>({});
+  const [manualTaxOverrideByTx, setManualTaxOverrideByTx] = useState<Record<string, boolean>>({});
   const [taxSetupInfo, setTaxSetupInfo] = useState<{
     completeness: TaxSetupCompleteness;
     province: string | null;
@@ -712,25 +713,7 @@ export default function BankingPage() {
       const d = taxJson?.data;
       const companies = Array.isArray(compJson?.data) ? compJson.data : [];
       const activeComp = companies.find((c: any) => c.id === (compJson?.activeCompanyId || activeCompanyId)) || companies[0];
-      const activeReg = Array.isArray(d?.registrations)
-        ? d.registrations.find((r: any) => r.regime === 'gst_hst' && r.active) || d.registrations[0]
-        : null;
-      const cfg = d?.configuration;
-      const completeness = assessTaxSetupCompleteness({
-        registrationNumber: activeReg?.registrationNumber ?? null,
-        gstNumber: activeComp?.gstNumber ?? null,
-        province: activeReg?.province ?? activeComp?.province ?? null,
-        filingFrequency: activeReg?.filingFrequency ?? null,
-        fiscalYearStart: activeComp?.fiscalYearStart ?? null,
-        validFrom: activeReg?.validFrom ?? null,
-        outputAccountMapped: Boolean(cfg?.gstHstOutputAccount?.id || cfg?.gstHstOutputAccountId),
-        recoverableAccountMapped: Boolean(cfg?.gstHstRecoverableAccount?.id || cfg?.gstHstRecoverableAccountId),
-      });
-      setTaxSetupInfo({
-        completeness,
-        province: activeReg?.province ?? activeComp?.province ?? null,
-        hasActiveRegistration: Boolean(activeReg || activeComp?.gstNumber),
-      });
+      setTaxSetupInfo(assessTaxSetupFromApiPayload(d, activeComp));
     } catch {
       // non-fatal
     }
@@ -749,6 +732,7 @@ export default function BankingPage() {
     setPendingCategoryByTx({});
     setPendingTaxByTx({});
     setPendingRecoveryByTx({});
+    setManualTaxOverrideByTx({});
     setTxPage(1);
   }, [selectedAccountId, statusFilter, search, activeCompanyId]);
 
@@ -2322,20 +2306,41 @@ export default function BankingPage() {
                                 }
                                 return { ...prev, [tx.id]: value };
                               });
-                              if (value) {
-                                const selectedCoa = categorizableAccounts.find((c) => c.id === value);
-                                if (selectedCoa) {
-                                  const suggested = suggestDefaultTaxCode({
-                                    companyProvince: taxSetupInfo?.province ?? null,
-                                    hasActiveRegistration: Boolean(taxSetupInfo?.hasActiveRegistration),
-                                    accountCode: selectedCoa.code,
-                                    accountName: selectedCoa.name,
-                                    accountType: selectedCoa.type,
-                                    detailType: selectedCoa.detailType ?? null,
-                                    description: tx.merchant || tx.description,
-                                  });
-                                  setPendingTaxByTx((prev) => (prev[tx.id] ? prev : { ...prev, [tx.id]: suggested.taxCode }));
-                                  setPendingRecoveryByTx((prev) => (prev[tx.id] !== undefined ? prev : { ...prev, [tx.id]: suggested.recoveryPercent }));
+                              if (!value) {
+                                setPendingTaxByTx((prev) => {
+                                  if (!(tx.id in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                });
+                                setPendingRecoveryByTx((prev) => {
+                                  if (!(tx.id in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                });
+                                setManualTaxOverrideByTx((prev) => {
+                                  if (!(tx.id in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                });
+                                return;
+                              }
+                              const selectedCoa = categorizableAccounts.find((c) => c.id === value);
+                              if (selectedCoa) {
+                                const suggested = suggestDefaultTaxCode({
+                                  companyProvince: taxSetupInfo?.province ?? null,
+                                  hasActiveRegistration: Boolean(taxSetupInfo?.hasActiveRegistration),
+                                  accountCode: selectedCoa.code,
+                                  accountName: selectedCoa.name,
+                                  accountType: selectedCoa.type,
+                                  detailType: selectedCoa.detailType ?? null,
+                                  description: tx.merchant || tx.description,
+                                });
+                                if (!manualTaxOverrideByTx[tx.id]) {
+                                  setPendingTaxByTx((prev) => ({ ...prev, [tx.id]: suggested.taxCode }));
+                                  setPendingRecoveryByTx((prev) => ({ ...prev, [tx.id]: suggested.recoveryPercent }));
                                 }
                               }
                             }}
@@ -2372,13 +2377,28 @@ export default function BankingPage() {
                           {validDraft && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
                                 setPendingCategoryByTx((prev) => {
                                   const next = { ...prev };
                                   delete next[tx.id];
                                   return next;
-                                })
-                              }
+                                });
+                                setPendingTaxByTx((prev) => {
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                });
+                                setPendingRecoveryByTx((prev) => {
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                });
+                                setManualTaxOverrideByTx((prev) => {
+                                  const next = { ...prev };
+                                  delete next[tx.id];
+                                  return next;
+                                });
+                              }}
                               className="w-[24px] h-[28px] shrink-0 grid place-items-center rounded border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-strong)]"
                               title="Clear selected category"
                               aria-label="Clear selected category"
@@ -2402,8 +2422,14 @@ export default function BankingPage() {
                   <div className="w-[115px] flex-none">
                     {tx.status === 'toreview' ? (() => {
                       const draftTax = pendingTaxByTx[tx.id] ?? tx.taxCode ?? '';
+                      const draftRecovery = pendingRecoveryByTx[tx.id];
                       const previewStamp = draftTax
-                        ? buildBankingTaxStamp({ taxCode: draftTax, categoryCode: '', amount: Number(tx.amount) })
+                        ? buildBankingTaxStamp({
+                            taxCode: draftTax,
+                            categoryCode: '',
+                            amount: Number(tx.amount),
+                            recoveryPercent: draftRecovery,
+                          })
                         : null;
                       return (
                         <div>
@@ -2412,6 +2438,7 @@ export default function BankingPage() {
                             value={draftTax}
                             onChange={(e) => {
                               const value = e.currentTarget.value;
+                              setManualTaxOverrideByTx((prev) => ({ ...prev, [tx.id]: Boolean(value) }));
                               setPendingTaxByTx((prev) => {
                                 if (!value) {
                                   const next = { ...prev };
@@ -2428,8 +2455,15 @@ export default function BankingPage() {
                             ))}
                           </select>
                           {previewStamp && (previewStamp.taxAmount ?? 0) > 0 && (
-                            <div className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate" title={`Tax ${money(previewStamp.taxAmount ?? 0)} · Net ${money(previewStamp.netAmount)}`}>
-                              {Number(tx.amount) < 0 ? 'ITC' : 'GST'} {money(previewStamp.taxAmount ?? 0)}
+                            <div
+                              className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate"
+                              title={`Tax ${money(previewStamp.taxAmount ?? 0)} · Recoverable ${money(previewStamp.recoverableAmount)} (${previewStamp.recoveryPercent}%) · Net ${money(previewStamp.netAmount)}`}
+                            >
+                              {Number(tx.amount) < 0
+                                ? previewStamp.recoveryPercent > 0 && previewStamp.recoveryPercent < 100
+                                  ? `ITC (${previewStamp.recoveryPercent}%) ${money(previewStamp.recoverableAmount)}`
+                                  : `ITC ${money(previewStamp.recoverableAmount)}`
+                                : `GST ${money(previewStamp.taxAmount ?? 0)}`}
                             </div>
                           )}
                         </div>

@@ -154,7 +154,8 @@ export function buildBankingTaxStamp(input: {
   };
 }
 
-const EXEMPT_OR_OUT_OF_SCOPE_RE = /\b(bank\s*fee|service\s*charge|interest|loan|mortgage|property\s*tax|municipal\s*tax|insurance|payroll|wage|salary|cpp|ei\b|income\s*tax|dividend|owner|shareholder|transfer|retained\s*earnings|opening\s*balance)\b/i;
+const ACCOUNT_EXEMPT_OR_OUT_OF_SCOPE_RE = /\b(bank\s*fees?|service\s*charges?|bank\s*charges?|interest|loans?|mortgages?|property\s*tax|municipal\s*tax|insurance|payroll|wages?|salary|salaries|cpp|ei\b|income\s*tax|corporate\s*tax|dividends?|owner|shareholder|draws?|transfers?|retained\s*earnings|opening\s*balance)\b/i;
+const ACCOUNT_OUT_OF_SCOPE_RE = /\b(payroll|wages?|salary|salaries|cpp|ei\b|income\s*tax|corporate\s*tax|dividends?|owner|shareholder|draws?|transfers?|loan\s*principal|retained\s*earnings|opening\s*balance)\b/i;
 const MEALS_RE = /\b(meal|meals|entertainment|restaurant|dining|catering)\b/i;
 
 export interface SuggestedTaxDefault {
@@ -167,6 +168,11 @@ export interface SuggestedTaxDefault {
 /**
  * Pure, general default tax-code suggester driven by company province/registration,
  * selected GL account metadata, and transaction description.
+ *
+ * Account metadata (type, code, name, detailType) takes precedence over raw bank
+ * description words (e.g. an Interac e-Transfer payment for 4100 Service Revenue
+ * or a debit purchase for 6700 Meals must NOT be forced to OUT_OF_SCOPE just
+ * because the bank memo contains "transfer" or "fee").
  */
 export function suggestDefaultTaxCode(input: {
   companyProvince?: string | null;
@@ -177,19 +183,28 @@ export function suggestDefaultTaxCode(input: {
   detailType?: string | null;
   description?: string | null;
 }): SuggestedTaxDefault {
-  const combined = `${input.accountName || ''} ${input.detailType || ''} ${input.description || ''}`;
-  const code = input.accountCode || '';
+  const accountType = (input.accountType || '').trim().toLowerCase();
+  const accountText = `${input.accountName || ''} ${input.detailType || ''}`.trim();
+  const descriptionText = (input.description || '').trim();
+  const code = (input.accountCode || '').trim();
+  const isOperating = accountType === 'income' || accountType === 'expense';
 
+  // 1. Account-level exempt / out-of-scope rules (e.g. Bank Fees, Interest, Insurance,
+  //    Property Tax, Payroll, Loans, Equity, Transfers).
+  //    Only inspect raw bank description for exempt/out-of-scope when no operating
+  //    account metadata was provided.
+  const exemptSource = isOperating ? accountText : `${accountText} ${descriptionText}`;
   if (
-    EXEMPT_OR_OUT_OF_SCOPE_RE.test(combined) ||
+    ACCOUNT_EXEMPT_OR_OUT_OF_SCOPE_RE.test(exemptSource) ||
     code.startsWith('24') ||
     code.startsWith('25') ||
-    input.accountType === 'equity'
+    accountType === 'equity'
   ) {
-    const isOutOfScope = /\b(payroll|wage|salary|cpp|ei\b|dividend|owner|shareholder|transfer|loan\s*principal)\b/i.test(combined) ||
+    const isOutOfScope =
+      ACCOUNT_OUT_OF_SCOPE_RE.test(exemptSource) ||
       code.startsWith('24') ||
       code.startsWith('25') ||
-      input.accountType === 'equity';
+      accountType === 'equity';
     return {
       taxCode: isOutOfScope ? 'OUT_OF_SCOPE' : 'EXEMPT',
       recoveryPercent: 0,
@@ -200,6 +215,17 @@ export function suggestDefaultTaxCode(input: {
     };
   }
 
+  // 2. Balance-sheet / non-operating accounts default to Out of scope.
+  if (accountType && !isOperating) {
+    return {
+      taxCode: 'OUT_OF_SCOPE',
+      recoveryPercent: 0,
+      taxInclusive: true,
+      reason: 'Balance-sheet / non-operating account default',
+    };
+  }
+
+  // 3. No active registration or province configured -> NO_TAX.
   if (!input.hasActiveRegistration && !input.companyProvince) {
     return {
       taxCode: 'NO_TAX',
@@ -210,7 +236,9 @@ export function suggestDefaultTaxCode(input: {
   }
 
   const defaultCode = provinceDefaultTaxCode(input.companyProvince);
-  if (input.accountType === 'expense' && MEALS_RE.test(combined)) {
+
+  // 4. Meals & entertainment expense -> 50% CRA ITC recovery limit.
+  if (accountType === 'expense' && (MEALS_RE.test(accountText) || MEALS_RE.test(descriptionText))) {
     return {
       taxCode: defaultCode,
       recoveryPercent: 50,
@@ -219,7 +247,8 @@ export function suggestDefaultTaxCode(input: {
     };
   }
 
-  if (input.accountType === 'income' || input.accountType === 'expense') {
+  // 5. Standard taxable operating revenue or expense -> company province default.
+  if (isOperating) {
     return {
       taxCode: defaultCode,
       recoveryPercent: 100,
@@ -255,6 +284,7 @@ export function assessTaxSetupCompleteness(input: {
   validFrom?: string | Date | null;
   outputAccountMapped?: boolean;
   recoverableAccountMapped?: boolean;
+  workpaperIssues?: string[] | null;
 }): TaxSetupCompleteness {
   const hasRegistrationNumber = Boolean((input.registrationNumber || input.gstNumber || '').trim());
   const hasProvince = Boolean((input.province || '').trim());
@@ -270,6 +300,11 @@ export function assessTaxSetupCompleteness(input: {
   if (!hasFiscalYearStart) missingFields.push('Fiscal Year Start / End');
   if (hasRegistrationNumber && !hasValidFrom) missingFields.push('Registration Valid-From Date');
   if (!hasTaxAccounts) missingFields.push('Tax Control Accounts (2300 Output & 2310 ITC Recoverable)');
+  if (missingFields.length === 0 && Array.isArray(input.workpaperIssues) && input.workpaperIssues.length > 0) {
+    for (const issue of input.workpaperIssues) {
+      if (issue && !missingFields.includes(issue)) missingFields.push(issue);
+    }
+  }
 
   return {
     complete: missingFields.length === 0,
@@ -281,4 +316,77 @@ export function assessTaxSetupCompleteness(input: {
     hasTaxAccounts,
   };
 }
+
+/**
+ * Shared adapter that reads the exact JSON payload returned by GET /api/tax/setup
+ * (`TaxSetupView`) and `/api/companies` so Banking, Rules, and Tax Setup never
+ * contradict each other on mapped accounts (2300/2310) or readiness.
+ */
+export function assessTaxSetupFromApiPayload(
+  taxSetupData: any,
+  activeCompany?: { province?: string | null; gstNumber?: string | null; fiscalYearStart?: string | Date | null } | null,
+): {
+  completeness: TaxSetupCompleteness;
+  province: string | null;
+  hasActiveRegistration: boolean;
+} {
+  const registrations = Array.isArray(taxSetupData?.registrations) ? taxSetupData.registrations : [];
+  const activeReg =
+    registrations.find((r: any) => r.regime === 'gst_hst' && r.active) ||
+    registrations.find((r: any) => r.active) ||
+    registrations[0] ||
+    null;
+
+  const cfg = taxSetupData?.configuration ?? null;
+  const mappings = cfg?.mappings ?? null;
+  const outputAccountMapped = Boolean(
+    mappings?.gstHstOutput?.id ||
+      cfg?.gstHstOutputAccount?.id ||
+      cfg?.gstHstOutputAccountId,
+  );
+  const recoverableAccountMapped = Boolean(
+    mappings?.gstHstRecoverable?.id ||
+      cfg?.gstHstRecoverableAccount?.id ||
+      cfg?.gstHstRecoverableAccountId,
+  );
+
+  const workpaperReadiness = taxSetupData?.workpaperReadiness ?? null;
+  const workpaperIssues: string[] =
+    workpaperReadiness && workpaperReadiness.ready === false && Array.isArray(workpaperReadiness.issues)
+      ? workpaperReadiness.issues.map((i: any) => (typeof i === 'string' ? i : i?.message)).filter(Boolean)
+      : [];
+
+  const province =
+    activeReg?.province ??
+    taxSetupData?.company?.province ??
+    activeCompany?.province ??
+    null;
+  const fiscalYearStart =
+    taxSetupData?.company?.fiscalYearStart ??
+    activeCompany?.fiscalYearStart ??
+    null;
+  const gstNumber =
+    taxSetupData?.company?.gstNumber ??
+    activeCompany?.gstNumber ??
+    null;
+
+  const completeness = assessTaxSetupCompleteness({
+    registrationNumber: activeReg?.registrationNumber ?? null,
+    gstNumber,
+    province,
+    filingFrequency: activeReg?.filingFrequency ?? null,
+    fiscalYearStart,
+    validFrom: activeReg?.validFrom ?? null,
+    outputAccountMapped,
+    recoverableAccountMapped,
+    workpaperIssues,
+  });
+
+  return {
+    completeness,
+    province,
+    hasActiveRegistration: Boolean(activeReg?.active || gstNumber),
+  };
+}
+
 

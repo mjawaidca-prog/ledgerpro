@@ -641,9 +641,13 @@ export async function syncConnection(
             : null;
           let categoryId: string | null = null;
           let appliedRuleId: string | null = null;
+          let taxCode: string | null = null;
+          let taxRate: number | null = null;
           if (hit) {
             appliedRuleId = hit.rule.id;
             if (hit.categoryCode) categoryId = coaByCode.get(hit.categoryCode) ?? null;
+            if (hit.taxCode) taxCode = hit.taxCode;
+            if (hit.taxRate != null) taxRate = Number(hit.taxRate);
           }
 
           const row = await tx.transaction.create({
@@ -657,6 +661,8 @@ export async function syncConnection(
               currency: item.currency,
               dedupeHash,
               categoryId,
+              taxCode,
+              taxRate,
               appliedRuleId,
               status: 'toreview', // rules applied, still requires human review
               source: 'feed',

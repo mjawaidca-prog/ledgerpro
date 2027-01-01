@@ -79,3 +79,23 @@ export function applyRules(rules: BankRuleLike[], row: RuleRow): RuleHit | null 
   }
   return null;
 }
+
+/**
+ * Safety gate: a bank rule targeting an operating income/expense account with a
+ * blank taxCode must NEVER silently auto-post to the General Ledger (it must
+ * remain in review so GST/HST & ITC splits are never skipped silently).
+ */
+export function canRuleAutoPost(
+  rule: Pick<BankRuleLike, 'autoPost' | 'setCategoryCode' | 'setTaxCode'>,
+  categoryType?: string | null,
+): boolean {
+  if (!rule.autoPost) return false;
+  if (!rule.setCategoryCode) return false;
+  const type = (categoryType || '').trim().toLowerCase();
+  const isOperating = type === 'income' || type === 'expense';
+  if (isOperating && !(rule.setTaxCode || '').trim()) {
+    return false;
+  }
+  return true;
+}
+
