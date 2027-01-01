@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
-import { getFinancialAccountBalances, sumUniqueGlBalances } from '@/lib/accounts';
+import { countAccountsByGlCode, getFinancialAccountBalances, sumUniqueGlBalances } from '@/lib/accounts';
 import { getGLActivity, normalBalance, endOfDay } from '@/lib/reporting';
 import {
   buildMonthlyIncomeExpenseSeries,
@@ -356,15 +356,20 @@ export async function GET(req: NextRequest) {
         cashFlow,
         topExpenses,
         invoicesAttention,
-        bankAccounts: bankAccounts.map(a => ({
-          id: a.id,
-          name: a.name,
-          balance: financialAccountBalances[a.id] ?? 0,
-          kind: a.kind,
-          mask: a.mask,
-          syncStatus: a.syncStatus,
-          unreconciledCount: a._count.transactions,
-        })),
+        bankAccounts: (() => {
+          const sharedGlCounts = countAccountsByGlCode(bankAccounts);
+          return bankAccounts.map(a => ({
+            id: a.id,
+            name: a.name,
+            balance: financialAccountBalances[a.id] ?? 0,
+            kind: a.kind,
+            mask: a.mask,
+            glAccountCode: a.glAccountCode ?? null,
+            sharedGlCount: a.glAccountCode ? (sharedGlCounts[a.glAccountCode] ?? 1) : 1,
+            syncStatus: a.syncStatus,
+            unreconciledCount: a._count.transactions,
+          }));
+        })(),
         recentActivity,
         period: {
           range: rangeParam,

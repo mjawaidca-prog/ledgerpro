@@ -247,6 +247,35 @@ export default function RulesPage() {
     return 'Selected accounts';
   };
 
+  const [bulkDisableModal, setBulkDisableModal] = useState<{ open: boolean; busy: boolean }>({ open: false, busy: false });
+  const autoPostRules = useMemo(() => (rules ?? []).filter((r) => r.autoPost), [rules]);
+
+  const confirmDisableAllAutoPost = async () => {
+    if (autoPostRules.length === 0) {
+      setBulkDisableModal({ open: false, busy: false });
+      return;
+    }
+    setBulkDisableModal({ open: true, busy: true });
+    setError(null);
+    try {
+      await Promise.all(
+        autoPostRules.map((r) =>
+          fetchWithTenantHeaders(`/api/bank-rules/${r.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoPost: false }),
+          }),
+        ),
+      );
+      setNotice(`Turned off auto-post on ${autoPostRules.length} rule(s). Future matches will wait in review before posting to GL.`);
+      setBulkDisableModal({ open: false, busy: false });
+      load();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to update rules.');
+      setBulkDisableModal({ open: true, busy: false });
+    }
+  };
+
   return (
     <AppShell>
       <div className="flex items-center gap-3 mb-[18px]">
@@ -276,6 +305,69 @@ export default function RulesPage() {
           <Plus size={15} /> New rule
         </button>
       </div>
+
+      {autoPostRules.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3" role="status">
+          <div className="text-[13px] text-[var(--text-strong)]">
+            <strong>Auto-post safety review:</strong> {autoPostRules.length} of {rules?.length ?? 0} existing rule{autoPostRules.length !== 1 ? 's have' : ' has'} <strong>auto-post ON</strong>, which posts matching bank rows directly to the General Ledger without manual review.
+          </div>
+          <button
+            type="button"
+            onClick={() => setBulkDisableModal({ open: true, busy: false })}
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-amber-600/40 bg-[var(--surface)] text-amber-800 dark:text-amber-200 hover:bg-amber-500/15 transition-colors whitespace-nowrap"
+          >
+            Review &amp; turn off auto-post ({autoPostRules.length})
+          </button>
+        </div>
+      )}
+
+      {bulkDisableModal.open && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="disable-autopost-modal-title"
+          onClick={() => !bulkDisableModal.busy && setBulkDisableModal({ open: false, busy: false })}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-lg w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="disable-autopost-modal-title" className="text-base font-semibold text-[var(--text-strong)]">
+              Turn off auto-post on {autoPostRules.length} rule{autoPostRules.length !== 1 ? 's' : ''}?
+            </h3>
+            <p className="text-sm text-[var(--text-muted)]">
+              These rules will remain enabled and will continue suggesting categories, but matched transactions will stay in <strong>To Review</strong> until you approve and Post to GL. Historical posted journal entries are untouched.
+            </p>
+            <div className="max-h-44 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 space-y-1 text-xs font-mono">
+              {autoPostRules.map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[var(--text-strong)]">{r.name}</span>
+                  <span className="text-[var(--text-muted)] shrink-0">{r.setCategoryCode || 'Uncategorized'}</span>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={bulkDisableModal.busy}
+                onClick={() => setBulkDisableModal({ open: false, busy: false })}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDisableModal.busy}
+                onClick={confirmDisableAllAutoPost}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45"
+              >
+                {bulkDisableModal.busy ? 'Updating…' : `Turn off auto-post (${autoPostRules.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="mb-4 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3.5 py-2 text-[13px] text-[var(--danger)]" role="alert">

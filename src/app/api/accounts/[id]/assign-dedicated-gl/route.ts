@@ -148,10 +148,13 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({
       data: {
         accountId: result.updatedAccount.id,
+        previousGlCode: preview.parentCoa.code,
         glAccountCode: result.createdCoa.code,
         glAccountName: result.createdCoa.name,
         parentCode: preview.spec.parentCode,
         historicalPostedCount: preview.postedCount,
+        auditAction: 'financial_account.assign_dedicated_gl',
+        undoGuidance: `Historical posted journal entries remain on GL ${preview.parentCoa.code}. To revert, relink this financial account back to GL ${preview.parentCoa.code}.`,
       },
     }, { status: 201 });
   } catch (err) {
