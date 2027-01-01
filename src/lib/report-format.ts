@@ -131,3 +131,59 @@ export function priorFiscalYearRange(
   const prevYear = fallbackNow.getFullYear() - 1;
   return { start: `${prevYear}-01-01`, end: `${prevYear}-12-31` };
 }
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/**
+ * Format a `YYYY-MM` key as a short month label (e.g. `Oct` or `Oct '25`)
+ * purely from integer year/month parts — never via `new Date("YYYY-MM-01")`,
+ * which parses as UTC midnight and shifts backwards by a month in North America.
+ */
+export function formatYearMonthShort(ym: string, includeYear = false): string {
+  const [yStr, mStr] = ym.slice(0, 7).split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return ym;
+  const label = SHORT_MONTHS[m - 1];
+  return includeYear ? `${label} '${String(y).slice(-2)}` : label;
+}
+
+/**
+ * Exact last calendar day of a `YYYY-MM` month as `YYYY-MM-DD`, honouring
+ * 28/29/30/31-day months and leap years via UTC integer math.
+ */
+export function lastDayOfYearMonth(ym: string): string {
+  const [yStr, mStr] = ym.slice(0, 7).split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return `${ym}-28`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${y}-${pad2(m)}-${pad2(lastDay)}`;
+}
+
+/**
+ * Generate chronological `YYYY-MM` keys covering `[startYmd, endYmd]` in
+ * fiscal-year order using pure integer year/month math (zero timezone shift).
+ */
+export function listFiscalMonths(startYmd: string, endYmd: string): string[] {
+  const [sy, sm] = startYmd.slice(0, 7).split('-').map(Number);
+  const [ey, em] = endYmd.slice(0, 7).split('-').map(Number);
+  if (!Number.isFinite(sy) || !Number.isFinite(sm) || !Number.isFinite(ey) || !Number.isFinite(em)) {
+    return [];
+  }
+  const out: string[] = [];
+  let y = sy;
+  let m = sm;
+  let guard = 0;
+  while ((y < ey || (y === ey && m <= em)) && guard < 120) {
+    out.push(`${y}-${pad2(m)}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    guard += 1;
+  }
+  return out;
+}
+

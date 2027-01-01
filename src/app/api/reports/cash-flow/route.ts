@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
 import { fiscalYearRangeForLabel, parseLocalDate } from '@/lib/reporting';
+import { listFiscalMonths } from '@/lib/report-format';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -19,17 +20,23 @@ export async function GET(req: NextRequest) {
 
     let startDate: Date;
     let endDate: Date;
+    let startYmd: string;
+    let endYmd: string;
     let year: string;
 
     if (startParam && endParam) {
-      startDate = parseLocalDate(startParam);
-      endDate = parseLocalDate(endParam);
-      year = `${startParam} – ${endParam}`;
+      startYmd = startParam.slice(0, 10);
+      endYmd = endParam.slice(0, 10);
+      startDate = parseLocalDate(startYmd);
+      endDate = parseLocalDate(endYmd);
+      year = `${startYmd} – ${endYmd}`;
     } else {
       year = searchParams.get('year') ?? new Date().getFullYear().toString();
       const range = fiscalYearRangeForLabel(fyAnchor, Number(year), fyFirstEnd);
       startDate = range.start;
       endDate = range.end;
+      startYmd = range.start.toISOString().slice(0, 10);
+      endYmd = range.end.toISOString().slice(0, 10);
     }
 
     // Operating activities: invoice payments (inflows) - bill payments (outflows)
@@ -62,17 +69,14 @@ export async function GET(req: NextRequest) {
     const netOperatingCash = operatingInflows - operatingOutflows;
     const netCashFlow = cashFromCustomers - cashPaidToVendors + netOperatingCash;
 
-    // Monthly breakdown — dynamically generate months from the date range
+    // Monthly breakdown — strictly chronological YYYY-MM order across the fiscal period
     const monthly: Record<string, { inflow: number; outflow: number }> = {};
-    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
-    const endCursor = new Date(endDate.getFullYear(), endDate.getMonth(), 1);
-    while (cursor <= endCursor) {
-      const key = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}`;
+    for (const key of listFiscalMonths(startYmd, endYmd)) {
       monthly[key] = { inflow: 0, outflow: 0 };
-      cursor.setMonth(cursor.getMonth() + 1);
     }
 
     for (const t of transactions) {
+      if (t.status === 'excluded') continue;
       const key = new Date(t.date).toISOString().slice(0, 7);
       if (!monthly[key]) monthly[key] = { inflow: 0, outflow: 0 };
       const amt = Number(t.amount);
