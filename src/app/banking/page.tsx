@@ -11,7 +11,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/Card';
 import { Segmented } from '@/components/ui/Segmented';
 import FxAccountView from '@/components/fx/FxAccountView';
 import { cn } from '@/lib/cn';
-import { money } from '@/lib/money';
+import { money, moneySigned } from '@/lib/money';
 import { format } from 'date-fns';
 import {
   Building2, CreditCard, Plus, Upload, Search, Check, X, ArrowRightLeft, FileText,
@@ -29,6 +29,12 @@ interface FinancialAccount {
   currency?: string;
   institution?: string;
   currentBalance: number;
+  bookBalance?: number;
+  bankBalance?: number | null;
+  balanceDifference?: number | null;
+  lastReconciledAt?: string | null;
+  sharedGlCount?: number;
+  hasLoanSchedule?: boolean;
   glAccountCode: string | null;
   syncStatus: string;
   displayColor: string | null;
@@ -1504,16 +1510,39 @@ export default function BankingPage() {
                 </div>
               </div>
               <div className="text-right">
-                <div className="font-mono tabular-nums text-base font-semibold text-[var(--text-strong)]">
-                  {money(acct.currentBalance)}
+                <div className={cn(
+                  'font-mono tabular-nums text-base font-semibold',
+                  (acct.bookBalance ?? acct.currentBalance) < 0 ? 'text-[var(--danger)]' : 'text-[var(--text-strong)]',
+                )}>
+                  {moneySigned(acct.bookBalance ?? acct.currentBalance)}
+                </div>
+                <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-faint)]">
+                  Book (GL{acct.glAccountCode ? ` ${acct.glAccountCode}` : ''})
                 </div>
                 {acct.currency && acct.currency !== homeCurrency && (
                   <div className="font-mono text-[10.5px] text-[var(--text-faint)]">{acct.currency} · fx</div>
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-3 mt-2">
-              {acct.overdue ? (
+            {(acct.bankBalance !== null && acct.bankBalance !== undefined) && (
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg bg-[var(--surface-2)] px-3 py-2 mb-2 text-xs font-mono tabular-nums">
+                <span className="text-[var(--text-muted)]">
+                  Bank (Feed): <strong className="text-[var(--text-strong)]">{moneySigned(acct.bankBalance)}</strong>
+                </span>
+                {acct.balanceDifference !== null && acct.balanceDifference !== undefined && (
+                  <span className={Math.abs(acct.balanceDifference) > 0.01 ? 'text-[var(--warning,#d97706)] font-semibold' : 'text-[var(--success)]'}>
+                    Diff: {moneySigned(acct.balanceDifference)}
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              {acct.sharedGlCount && acct.sharedGlCount > 1 && (
+                <Badge variant="overdue">Shared GL {acct.glAccountCode} (×{acct.sharedGlCount})</Badge>
+              )}
+              {acct.kind === 'loan' && acct.balanceDifference !== null && acct.balanceDifference !== undefined && Math.abs(acct.balanceDifference) > 0.01 ? (
+                <Badge variant="overdue">Variance</Badge>
+              ) : acct.overdue ? (
                 <Badge variant="overdue">Import overdue</Badge>
               ) : acct.pendingReviewCount > 0 ? (
                 <Badge variant="pending">{acct.pendingReviewCount} to review</Badge>
@@ -1521,9 +1550,21 @@ export default function BankingPage() {
                 <Badge variant="paid">Up to date</Badge>
               )}
               <span className="text-xs text-[var(--text-muted)] font-mono">
-                {acct.lastImportAt ? `Imported ${format(new Date(acct.lastImportAt), 'MMM d')}` : 'No imports yet'}
+                {acct.lastReconciledAt
+                  ? `Reconciled ${format(new Date(acct.lastReconciledAt), 'MMM d, yyyy')}`
+                  : acct.lastImportAt
+                    ? `Imported ${format(new Date(acct.lastImportAt), 'MMM d')}`
+                    : 'Not reconciled yet'}
               </span>
               <div className="flex-1" />
+              {acct.kind === 'loan' && !acct.hasLoanSchedule && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); router.push('/loans/new'); }}
+                  className="text-xs text-[var(--warning,#d97706)] hover:underline font-medium"
+                >
+                  Create loan schedule
+                </button>
+              )}
               <button
                 onClick={(e) => { e.stopPropagation(); router.push(`/banking/${acct.id}/reconcile`); }}
                 className="text-xs text-[var(--text-muted)] hover:text-[var(--primary)] font-medium"

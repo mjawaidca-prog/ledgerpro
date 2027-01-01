@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireCompany } from '@/lib/api-helpers';
-import { getFinancialAccountBalances } from '@/lib/accounts';
+import { getFinancialAccountBalances, sumUniqueGlBalances } from '@/lib/accounts';
 import { getGLActivity, normalBalance, endOfDay } from '@/lib/reporting';
 import {
   buildMonthlyIncomeExpenseSeries,
@@ -206,14 +206,16 @@ export async function GET(req: NextRequest) {
       .filter(i => i.status === 'sent' || i.status === 'overdue')
       .reduce((s, i) => s + Number(i.total) - Number(i.paidAmount), 0);
 
-    const totalCash = bankAccounts
-      .filter(a => a.kind !== 'creditcard' && a.kind !== 'loan')
-      .reduce((s, a) => s + (financialAccountBalances[a.id] ?? 0), 0);
+    const totalCash = sumUniqueGlBalances(
+      bankAccounts.filter(a => a.kind !== 'creditcard' && a.kind !== 'loan'),
+      financialAccountBalances,
+    );
     // Credit card GL balances are positive (liability, amount owed) — no sign
     // flip needed here or at display time.
-    const totalCreditCardDebt = bankAccounts
-      .filter(a => a.kind === 'creditcard')
-      .reduce((s, a) => s + (financialAccountBalances[a.id] ?? 0), 0);
+    const totalCreditCardDebt = sumUniqueGlBalances(
+      bankAccounts.filter(a => a.kind === 'creditcard'),
+      financialAccountBalances,
+    );
 
     // ─── Monthly Income vs Expenses (GL journal lines + unposted bank rows, UTC month labels) ───
     const glMetricRows: MonthlyGlMetricRow[] = [];

@@ -32,3 +32,36 @@ export async function getFinancialAccountBalances(
   }
   return result;
 }
+
+/**
+ * Sums authoritative GL balances across a set of FinancialAccounts WITHOUT
+ * double- or triple-counting when multiple FinancialAccounts share the same
+ * `glAccountCode` (e.g. 3 bank accounts all pointing to GL 1010).
+ */
+export function sumUniqueGlBalances(
+  accounts: { id: string; glAccountCode: string | null }[],
+  balancesByAccountId: Record<string, number>,
+): number {
+  const seenGlCodes = new Set<string>();
+  let total = 0;
+  for (const a of accounts) {
+    if (a.glAccountCode) {
+      if (seenGlCodes.has(a.glAccountCode)) continue;
+      seenGlCodes.add(a.glAccountCode);
+    }
+    total += balancesByAccountId[a.id] ?? 0;
+  }
+  return Math.round(total * 100) / 100;
+}
+
+/** Returns a map of `glAccountCode -> count` for codes shared by 2+ accounts. */
+export function countAccountsByGlCode(
+  accounts: { glAccountCode: string | null }[],
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const a of accounts) {
+    if (!a.glAccountCode) continue;
+    counts[a.glAccountCode] = (counts[a.glAccountCode] ?? 0) + 1;
+  }
+  return counts;
+}
