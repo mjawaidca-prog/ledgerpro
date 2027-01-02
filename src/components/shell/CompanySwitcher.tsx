@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { signOut, useSession } from 'next-auth/react';
-import { Check, Plus, Building2, Settings, LogOut, Loader2 } from 'lucide-react';
+import { Check, Plus, Building2, Settings, LogOut, Loader2, FlaskConical, RotateCcw, Trash2 } from 'lucide-react';
 import { clearActiveCompanyCookies } from '@/lib/active-company-cookies';
 
 interface CompanyInfo {
@@ -35,6 +35,59 @@ export function CompanySwitcher({
   const [newCompanyName, setNewCompanyName] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
+  const [sandboxStatus, setSandboxStatus] = useState<{ exists: boolean; companyId: string | null; companyName: string | null } | null>(null);
+
+  async function openSandboxModal() {
+    setOpen(false);
+    setSandboxOpen(true);
+    setSandboxError(null);
+    try {
+      const res = await fetch('/api/companies/qa-sandbox');
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.data) setSandboxStatus(json.data);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function handleSandboxAction(action: 'create' | 'reset' | 'delete') {
+    setSandboxBusy(true);
+    setSandboxError(null);
+    try {
+      if (action === 'delete') {
+        const res = await fetch('/api/companies/qa-sandbox', { method: 'DELETE' });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json?.error || 'Failed to delete QA sandbox');
+        setSandboxStatus({ exists: false, companyId: null, companyName: null });
+        await updateSession();
+        setSandboxOpen(false);
+        window.location.href = '/dashboard';
+        return;
+      }
+      const res = await fetch('/api/companies/qa-sandbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reset: action === 'reset' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Failed to provision QA sandbox');
+
+      await fetch('/api/companies/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ companyId: json.data.companyId }),
+      });
+      await updateSession();
+      window.location.href = '/banking';
+    } catch (err: any) {
+      setSandboxError(err?.message || 'Sandbox action failed');
+      setSandboxBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (open && !fetched) {
@@ -213,6 +266,17 @@ export function CompanySwitcher({
               <Plus size={16} /> New Company
             </button>
             <button
+              onClick={openSandboxModal}
+              style={{
+                width: '100%', textAlign: 'left', padding: '8px 10px',
+                display: 'flex', alignItems: 'center', gap: 10,
+                cursor: 'pointer', border: 'none', background: 'transparent',
+                borderRadius: 'var(--r-md)', fontSize: 13, color: 'var(--text-muted)',
+              }}
+            >
+              <FlaskConical size={16} /> QA Sandbox Company
+            </button>
+            <button
               onClick={() => { setOpen(false); router.push('/settings'); }}
               style={{
                 width: '100%', textAlign: 'left', padding: '8px 10px',
@@ -236,6 +300,95 @@ export function CompanySwitcher({
             >
               <LogOut size={16} /> Sign Out
             </button>
+          </div>
+        </>
+      )}
+
+      {sandboxOpen && (
+        <>
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(0,0,0,0.45)' }}
+            onClick={() => !sandboxBusy && setSandboxOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="qa-sandbox-modal-title"
+            style={{
+              position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
+              zIndex: 100, width: '100%', maxWidth: 440,
+              background: 'var(--surface)', border: '1px solid var(--border)',
+              borderRadius: 'var(--r-lg)', boxShadow: 'var(--shadow-lg)', padding: 20,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <FlaskConical size={18} />
+              <h2 id="qa-sandbox-modal-title" style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+                QA Sandbox Company
+              </h2>
+            </div>
+            <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.5 }}>
+              Provisions an isolated fictional Canadian corporation (<strong>Apr 1 – Mar 31</strong> fiscal year, active 90-day trial, complete Tax Setup with 2300/2310 &amp; reviewed AB registration, 2 bank/card accounts, sample To Review transactions, and sample rules). Never touches real client companies.
+            </p>
+            {sandboxStatus?.exists && (
+              <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 'var(--r-md)', background: 'var(--surface-2)', border: '1px solid var(--border)', marginBottom: 12 }}>
+                Active sandbox: <strong>{sandboxStatus.companyName}</strong>
+              </div>
+            )}
+            {sandboxError && (
+              <div style={{ color: 'var(--danger)', fontSize: 12, marginBottom: 10 }}>{sandboxError}</div>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+              <button
+                type="button"
+                onClick={() => setSandboxOpen(false)}
+                disabled={sandboxBusy}
+                style={{ padding: '8px 12px', border: '1px solid var(--border)', borderRadius: 'var(--r-md)', background: 'transparent', fontSize: 12.5, cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              {sandboxStatus?.exists && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleSandboxAction('delete')}
+                    disabled={sandboxBusy}
+                    style={{
+                      padding: '8px 12px', border: '1px solid var(--danger)', borderRadius: 'var(--r-md)',
+                      background: 'transparent', color: 'var(--danger)', fontWeight: 600, fontSize: 12.5,
+                      display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer',
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSandboxAction('reset')}
+                    disabled={sandboxBusy}
+                    style={{
+                      padding: '8px 12px', border: '1px solid var(--border)', borderRadius: 'var(--r-md)',
+                      background: 'var(--surface-2)', color: 'var(--text-strong)', fontWeight: 600, fontSize: 12.5,
+                      display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer',
+                    }}
+                  >
+                    {sandboxBusy ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />} Reset
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSandboxAction('create')}
+                disabled={sandboxBusy}
+                style={{
+                  padding: '8px 14px', border: 'none', borderRadius: 'var(--r-md)',
+                  background: 'var(--primary)', color: '#fff', fontWeight: 600, fontSize: 12.5,
+                  display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer',
+                }}
+              >
+                {sandboxBusy ? <Loader2 size={13} className="animate-spin" /> : <FlaskConical size={13} />}
+                {sandboxStatus?.exists ? 'Open QA Sandbox' : 'Create QA Sandbox'}
+              </button>
+            </div>
           </div>
         </>
       )}
