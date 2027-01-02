@@ -69,11 +69,22 @@ export function buildMonthlyIncomeExpenseSeries(
   year: number,
   glLines: MonthlyGlMetricRow[],
   unpostedTxs: UnpostedTxMetricRow[],
+  fiscalStartYmd?: string,
 ): MonthlyCashFlowPoint[] {
   const monthlyMap: Record<string, { income: number; expenses: number }> = {};
-  for (let m = 0; m < 12; m++) {
-    const key = `${year}-${String(m + 1).padStart(2, '0')}`;
-    monthlyMap[key] = { income: 0, expenses: 0 };
+  if (fiscalStartYmd && /^\d{4}-\d{2}/.test(fiscalStartYmd)) {
+    const startYear = Number(fiscalStartYmd.slice(0, 4));
+    const startMonth0 = Number(fiscalStartYmd.slice(5, 7)) - 1;
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(Date.UTC(startYear, startMonth0 + i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      monthlyMap[key] = { income: 0, expenses: 0 };
+    }
+  } else {
+    for (let m = 0; m < 12; m++) {
+      const key = `${year}-${String(m + 1).padStart(2, '0')}`;
+      monthlyMap[key] = { income: 0, expenses: 0 };
+    }
   }
 
   for (const line of glLines) {

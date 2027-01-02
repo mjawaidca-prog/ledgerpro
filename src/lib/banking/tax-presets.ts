@@ -167,6 +167,8 @@ const ACCOUNT_OUT_OF_SCOPE_RE = /\b(payroll|wages?|salary|salaries|cpp|ei\b|inco
 const DESC_PROPERTY_TAX_RE = /\b(property\s*tax|municipal\s*tax|tipp\b|tax\s*install?ment|city\s*tax|land\s*tax)\b/i;
 const DESC_INTEREST_RE = /\b(deposit\s*interest|interest\s*(income|earned|credit|paid|payment|charge)|savings\s*interest|credit\s*interest|bank\s*interest|loan\s*interest|mortgage\s*interest)\b/i;
 const DESC_INSURANCE_RE = /\b(insurance|wcb\b|wsib\b|workers?\s*comp)\b/i;
+const DESC_MERCHANT_PROCESSING_RE = /\b(merchant\s*(fee|fees|service|discount|processing)|mrch\b|payment\s*processing|card\s*processing|pos\s*fee|processing\s*fee|gateway\s*fee|stripe\s*fee|square\s*fee|moneris|elavon|clover|global\s*payments|paymentech)\b/i;
+const DESC_FOREIGN_PLATFORM_RE = /\b(booking\.?com|airbnb|expedia|vrbo|tripadvisor|agoda|hotels\.?com|google\s*(ads|cloud|workspace)|meta\s*ads|facebook\s*ads|instagram\s*ads|linkedin\s*ads|ota\s*commission|platform\s*commission|foreign\s*(commission|saas|supplier)|non-?resident)\b/i;
 const DESC_BANK_FEE_RE = /\b(bank\s*fees?|service\s*charges?|bank\s*charges?|monthly\s*(plan|account)\s*fee|nsf\s*fee|overdraft\s*fee|wire\s*fee|interac\s*fee)\b/i;
 const DESC_OUT_OF_SCOPE_RE = /\b(payroll|source\s*deductions?|receiver\s*general|cra\s*(remittance|tax|payroll|gst|hst|corp)|corporate\s*tax|income\s*tax|gst\s*remittance|hst\s*remittance|loan\s*principal|mortgage\s*payment|loan\s*payment|shareholder\s*loan|owner\s*draw|dividends?)\b/i;
 
@@ -186,9 +188,10 @@ export interface SuggestedTaxDefault {
  * Pure, general default tax-code suggester driven by company province/registration,
  * selected GL account metadata, and transaction/rule description.
  *
- * - Account metadata (type, code, name, detailType) and unambiguous economic
- *   description signals (property tax / TIPP, deposit interest, insurance, payroll,
- *   CRA remittances, bank service charges, loans/mortgages) are evaluated cleanly.
+ * - Distinguishes merchant/payment processing fees (Review — verify invoice/statement)
+ *   and foreign/non-resident platform commissions (Review — verify supplier country,
+ *   GST/HST registration, place-of-supply / reverse-charge vs ITC eligibility) from
+ *   ordinary exempt bank account fees.
  * - Generic bank-rail words (e.g. "INTERAC E-TRANSFER", "TRANSFER") in a raw memo
  *   NEVER override an operating revenue/expense account like 4100 Service Revenue
  *   or 6700 Meals.
@@ -205,8 +208,35 @@ export function suggestDefaultTaxCode(input: {
   const accountType = (input.accountType || '').trim().toLowerCase();
   const accountText = `${input.accountName || ''} ${input.detailType || ''}`.trim();
   const descriptionText = (input.description || '').trim();
+  const combinedForReview = `${accountText} ${descriptionText}`.trim();
   const code = (input.accountCode || '').trim();
   const isOperating = accountType === 'income' || accountType === 'expense';
+  const defaultCode = provinceDefaultTaxCode(input.companyProvince);
+
+  // 0a. Merchant / payment processor fees must NEVER be auto-marked High-confidence
+  //     Exempt by generic "fee" matching — payment processor & merchant service fees
+  //     can be taxable or exempt depending on supplier contract/statement.
+  if (isOperating && DESC_MERCHANT_PROCESSING_RE.test(combinedForReview)) {
+    return {
+      taxCode: input.hasActiveRegistration || input.companyProvince ? defaultCode : 'NO_TAX',
+      recoveryPercent: input.hasActiveRegistration || input.companyProvince ? 100 : 0,
+      taxInclusive: true,
+      reason: 'Review required: merchant/payment processing fees may be taxable or exempt — verify GST/HST on processor statement/invoice before claiming ITC',
+      confidence: 'review',
+    };
+  }
+
+  // 0b. Foreign / non-resident digital & OTA platform commissions/SaaS require
+  //     place-of-supply & supplier GST/HST registration verification.
+  if (isOperating && DESC_FOREIGN_PLATFORM_RE.test(combinedForReview)) {
+    return {
+      taxCode: input.hasActiveRegistration || input.companyProvince ? defaultCode : 'NO_TAX',
+      recoveryPercent: input.hasActiveRegistration || input.companyProvince ? 100 : 0,
+      taxInclusive: true,
+      reason: 'Review required (place of supply / imported taxable supply): verify supplier country, CRA GST/HST registration, reverse-charge/self-assessment & ITC eligibility',
+      confidence: 'review',
+    };
+  }
 
   // 1a. Account-level exempt / out-of-scope rules (Bank Fees, Interest, Insurance,
   //     Property Tax, Payroll, Loans, Equity, Transfers).
@@ -278,7 +308,7 @@ export function suggestDefaultTaxCode(input: {
         taxCode: 'EXEMPT',
         recoveryPercent: 0,
         taxInclusive: true,
-        reason: 'Exempt (bank service fee — financial service)',
+        reason: 'Exempt (bank account service fee — financial service)',
         confidence: 'high',
       };
     }
@@ -305,8 +335,6 @@ export function suggestDefaultTaxCode(input: {
       confidence: 'review',
     };
   }
-
-  const defaultCode = provinceDefaultTaxCode(input.companyProvince);
 
   // 4. Meals & entertainment expense -> 50% CRA ITC recovery limit.
   if (accountType === 'expense' && (MEALS_RE.test(accountText) || MEALS_RE.test(descriptionText))) {

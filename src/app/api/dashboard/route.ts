@@ -139,8 +139,8 @@ export async function GET(req: NextRequest) {
 
     const { start, end, priorStart, priorEnd, startYmd, endYmd, label: periodLabel, fyBadge } = getPeriodRange(rangeParam);
     const chartYear = Number(activeFy.start.slice(0, 4)) || now.getUTCFullYear();
-    const yearStart = new Date(Date.UTC(chartYear, 0, 1));
-    const yearEnd = new Date(Date.UTC(chartYear, 11, 31, 23, 59, 59, 999));
+    const yearStart = ymdToUtcStart(activeFy.start);
+    const yearEnd = ymdToUtcEnd(activeFy.end);
 
     // Fetch all data in parallel
     const [
@@ -285,7 +285,7 @@ export async function GET(req: NextRequest) {
         credit: Number(line.credit),
       });
     }
-    const cashFlow = buildMonthlyIncomeExpenseSeries(chartYear, glMetricRows, []);
+    const cashFlow = buildMonthlyIncomeExpenseSeries(chartYear, glMetricRows, [], activeFy.start);
 
     // ─── Top Expenses (period-scoped GL activity) ───
     const topExpenses = expenseAccounts
