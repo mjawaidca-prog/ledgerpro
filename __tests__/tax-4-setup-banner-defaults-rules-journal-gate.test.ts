@@ -219,4 +219,92 @@ describe('Tax-4: Tax Setup banner alignment, smart defaults, bank rules tax gate
       expect(allowed.ok).toBe(true);
     });
   });
+
+  describe('5. Tax-5 rule-pattern exempt/out-of-scope suggestions & confidence scoring', () => {
+    it('classifies municipal property tax / TIPP and deposit interest as EXEMPT (high confidence) even on general operating accounts', () => {
+      const propTax = suggestDefaultTaxCode({
+        companyProvince: 'AB',
+        hasActiveRegistration: true,
+        accountCode: '6100',
+        accountName: 'Taxes & Licenses',
+        accountType: 'expense',
+        description: 'Municipal property tax TIPP monthly installment',
+      });
+      expect(propTax.taxCode).toBe('EXEMPT');
+      expect(propTax.recoveryPercent).toBe(0);
+      expect(propTax.confidence).toBe('high');
+
+      const depositInterest = suggestDefaultTaxCode({
+        companyProvince: 'AB',
+        hasActiveRegistration: true,
+        accountCode: '4908',
+        accountName: 'Other Income',
+        accountType: 'income',
+        description: 'Deposit interest credit',
+      });
+      expect(depositInterest.taxCode).toBe('EXEMPT');
+      expect(depositInterest.recoveryPercent).toBe(0);
+      expect(depositInterest.confidence).toBe('high');
+    });
+
+    it('classifies insurance, WCB, payroll, CRA remittances, and mortgages without applying GST/ITC', () => {
+      expect(
+        suggestDefaultTaxCode({
+          companyProvince: 'ON',
+          hasActiveRegistration: true,
+          accountCode: '6500',
+          accountName: 'General Operating',
+          accountType: 'expense',
+          description: 'Commercial property insurance premium',
+        }).taxCode,
+      ).toBe('EXEMPT');
+
+      expect(
+        suggestDefaultTaxCode({
+          companyProvince: 'ON',
+          hasActiveRegistration: true,
+          accountCode: '6500',
+          accountName: 'General Operating',
+          accountType: 'expense',
+          description: 'CRA source deductions payroll remittance',
+        }).taxCode,
+      ).toBe('OUT_OF_SCOPE');
+
+      expect(
+        suggestDefaultTaxCode({
+          companyProvince: 'BC',
+          hasActiveRegistration: true,
+          accountCode: '6500',
+          accountName: 'General Operating',
+          accountType: 'expense',
+          description: 'Monthly mortgage payment',
+        }).taxCode,
+      ).toBe('OUT_OF_SCOPE');
+    });
+
+    it('keeps taxable operating expenses (utilities, software, marketing) on provincial GST/HST with ITC and flags generic Other/Misc accounts for review', () => {
+      const utilities = suggestDefaultTaxCode({
+        companyProvince: 'AB',
+        hasActiveRegistration: true,
+        accountCode: '6400',
+        accountName: 'Utilities',
+        accountType: 'expense',
+        description: 'ENMAX ELECTRICITY & GAS',
+      });
+      expect(utilities.taxCode).toBe('GST5');
+      expect(utilities.recoveryPercent).toBe(100);
+      expect(utilities.confidence).toBe('medium');
+
+      const misc = suggestDefaultTaxCode({
+        companyProvince: 'AB',
+        hasActiveRegistration: true,
+        accountCode: '6990',
+        accountName: 'Other Miscellaneous Expense',
+        accountType: 'expense',
+        description: 'VARIOUS VENDOR',
+      });
+      expect(misc.taxCode).toBe('GST5');
+      expect(misc.confidence).toBe('review');
+    });
+  });
 });

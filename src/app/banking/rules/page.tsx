@@ -334,7 +334,12 @@ export default function RulesPage() {
   };
 
   const [bulkDisableModal, setBulkDisableModal] = useState<{ open: boolean; busy: boolean }>({ open: false, busy: false });
-  const [bulkTaxModal, setBulkTaxModal] = useState<{ open: boolean; busy: boolean }>({ open: false, busy: false });
+  const [bulkTaxModal, setBulkTaxModal] = useState<{
+    open: boolean;
+    busy: boolean;
+    taxByRuleId: Record<string, string>;
+    confirmedIds: Record<string, boolean>;
+  }>({ open: false, busy: false, taxByRuleId: {}, confirmedIds: {} });
   const autoPostRules = useMemo(() => (rules ?? []).filter((r) => r.autoPost), [rules]);
 
   const blankTaxOperatingRules = useMemo(() => {
@@ -347,6 +352,7 @@ export default function RulesPage() {
       })
       .map((rule) => {
         const coa = rule.setCategoryCode ? coaByCode.get(rule.setCategoryCode) : undefined;
+        const rulePatternText = [rule.name, rule.value, ...(rule.anyOf ?? [])].filter(Boolean).join(' ');
         const suggested = suggestDefaultTaxCode({
           companyProvince: taxContext.province,
           hasActiveRegistration: taxContext.hasActiveRegistration,
@@ -354,7 +360,7 @@ export default function RulesPage() {
           accountName: coa?.name ?? null,
           accountType: coa?.type ?? null,
           detailType: coa?.detailType ?? null,
-          description: rule.value || rule.name,
+          description: rulePatternText,
         });
         return { rule, coa, suggested };
       });
@@ -363,6 +369,23 @@ export default function RulesPage() {
   const blankTaxAutoPostCount = useMemo(
     () => blankTaxOperatingRules.filter((item) => item.rule.autoPost).length,
     [blankTaxOperatingRules],
+  );
+
+  const openBulkTaxModal = () => {
+    const taxByRuleId: Record<string, string> = {};
+    for (const { rule, suggested } of blankTaxOperatingRules) {
+      taxByRuleId[rule.id] = suggested.taxCode;
+    }
+    // Require explicit reviewer confirmation per rule — never pre-check blindly.
+    setBulkTaxModal({ open: true, busy: false, taxByRuleId, confirmedIds: {} });
+  };
+
+  const confirmedBulkTaxItems = useMemo(
+    () =>
+      blankTaxOperatingRules.filter(
+        ({ rule }) => Boolean(bulkTaxModal.confirmedIds[rule.id]) && Boolean((bulkTaxModal.taxByRuleId[rule.id] || '').trim()),
+      ),
+    [blankTaxOperatingRules, bulkTaxModal.confirmedIds, bulkTaxModal.taxByRuleId],
   );
 
   const confirmDisableAllAutoPost = async () => {
@@ -392,32 +415,30 @@ export default function RulesPage() {
   };
 
   const confirmAssignDefaultTaxCodes = async () => {
-    if (blankTaxOperatingRules.length === 0) {
-      setBulkTaxModal({ open: false, busy: false });
-      return;
-    }
-    setBulkTaxModal({ open: true, busy: true });
+    if (confirmedBulkTaxItems.length === 0) return;
+    setBulkTaxModal((prev) => ({ ...prev, busy: true }));
     setError(null);
     try {
       await Promise.all(
-        blankTaxOperatingRules.map(({ rule, suggested }) => {
-          const preset = getBankingTaxPreset(suggested.taxCode);
+        confirmedBulkTaxItems.map(({ rule }) => {
+          const chosenCode = bulkTaxModal.taxByRuleId[rule.id];
+          const preset = getBankingTaxPreset(chosenCode);
           return fetchWithTenantHeaders(`/api/bank-rules/${rule.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              setTaxCode: suggested.taxCode,
+              setTaxCode: chosenCode,
               setTaxRate: preset && preset.code ? preset.ratePct : null,
             }),
           });
         }),
       );
-      setNotice(`Assigned default tax codes to ${blankTaxOperatingRules.length} rule(s). Historical posted entries are untouched.`);
-      setBulkTaxModal({ open: false, busy: false });
+      setNotice(`Assigned confirmed tax codes to ${confirmedBulkTaxItems.length} rule(s). Historical posted entries are untouched.`);
+      setBulkTaxModal({ open: false, busy: false, taxByRuleId: {}, confirmedIds: {} });
       load();
     } catch (e: any) {
       setError(e?.message || 'Failed to assign default tax codes.');
-      setBulkTaxModal({ open: true, busy: false });
+      setBulkTaxModal((prev) => ({ ...prev, busy: false }));
     }
   };
 
@@ -462,7 +483,7 @@ export default function RulesPage() {
           </div>
           <button
             type="button"
-            onClick={() => setBulkTaxModal({ open: true, busy: false })}
+            onClick={openBulkTaxModal}
             className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-amber-600/40 bg-[var(--surface)] text-amber-800 dark:text-amber-200 hover:bg-amber-500/15 transition-colors whitespace-nowrap"
           >
             Review &amp; assign default tax ({blankTaxOperatingRules.length})
@@ -476,49 +497,122 @@ export default function RulesPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="assign-tax-modal-title"
-          onClick={() => !bulkTaxModal.busy && setBulkTaxModal({ open: false, busy: false })}
+          onClick={() => !bulkTaxModal.busy && setBulkTaxModal({ open: false, busy: false, taxByRuleId: {}, confirmedIds: {} })}
         >
           <div
-            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-xl w-full shadow-xl space-y-4"
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-2xl w-full shadow-xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 id="assign-tax-modal-title" className="text-base font-semibold text-[var(--text-strong)]">
-              Assign default tax codes to {blankTaxOperatingRules.length} rule{blankTaxOperatingRules.length !== 1 ? 's' : ''}?
+              Review &amp; confirm tax codes for {blankTaxOperatingRules.length} rule{blankTaxOperatingRules.length !== 1 ? 's' : ''}
             </h3>
             <p className="text-sm text-[var(--text-muted)]">
-              Suggested defaults are derived from your company&rsquo;s Tax Setup ({taxContext.province || 'Federal'}) and each rule&rsquo;s category. Historical posted journal entries are untouched. You can override any individual rule&rsquo;s tax code inline at any time.
+              Suggested defaults are derived from your company&rsquo;s Tax Setup ({taxContext.province || 'Federal'}), each rule&rsquo;s category, and match text. Review each suggestion, adjust any dropdown as needed, and check each rule you confirm. Historical posted journal entries are untouched.
             </p>
-            <div className="max-h-56 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)] divide-y divide-[var(--border)] text-xs">
-              {blankTaxOperatingRules.map(({ rule, suggested }) => (
-                <div key={rule.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="font-medium text-[var(--text-strong)] truncate">{rule.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate">
-                      {rule.setCategoryCode ? (coaNameByCode.get(rule.setCategoryCode) ?? rule.setCategoryCode) : '—'}
-                    </div>
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>
+                Confirmed: <strong className="text-[var(--text-strong)]">{confirmedBulkTaxItems.length}</strong> of {blankTaxOperatingRules.length}
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, boolean> = {};
+                    for (const { rule } of blankTaxOperatingRules) next[rule.id] = true;
+                    setBulkTaxModal((prev) => ({ ...prev, confirmedIds: next }));
+                  }}
+                  className="underline hover:text-[var(--text-strong)]"
+                >
+                  Confirm all
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkTaxModal((prev) => ({ ...prev, confirmedIds: {} }))}
+                  className="underline hover:text-[var(--text-strong)]"
+                >
+                  Clear all
+                </button>
+              </div>
+            </div>
+            <div className="max-h-72 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)] divide-y divide-[var(--border)] text-xs">
+              {blankTaxOperatingRules.map(({ rule, suggested }) => {
+                const selectedTax = bulkTaxModal.taxByRuleId[rule.id] ?? suggested.taxCode;
+                const isConfirmed = Boolean(bulkTaxModal.confirmedIds[rule.id]);
+                const confBadge =
+                  suggested.confidence === 'high'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                    : suggested.confidence === 'medium'
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/30';
+                return (
+                  <div key={rule.id} className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <label className="flex items-start gap-2.5 min-w-0 cursor-pointer flex-1">
+                      <input
+                        type="checkbox"
+                        checked={isConfirmed}
+                        onChange={(e) =>
+                          setBulkTaxModal((prev) => ({
+                            ...prev,
+                            confirmedIds: { ...prev.confirmedIds, [rule.id]: e.target.checked },
+                          }))
+                        }
+                        className="mt-0.5 accent-[var(--primary)] shrink-0"
+                        aria-label={`Confirm tax code for rule ${rule.name}`}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-[var(--text-strong)] truncate">{rule.name}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          {rule.setCategoryCode ? (coaNameByCode.get(rule.setCategoryCode) ?? rule.setCategoryCode) : '—'}
+                          {' · '}
+                          <span className="font-mono">&ldquo;{rule.value}&rdquo;</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                          <span className={cn('inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide', confBadge)}>
+                            {suggested.confidence === 'high' ? 'High' : suggested.confidence === 'medium' ? 'Medium' : 'Review'}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)]">{suggested.reason}</span>
+                        </div>
+                      </div>
+                    </label>
+                    <select
+                      aria-label={`Suggested tax code for ${rule.name}`}
+                      value={selectedTax}
+                      onChange={(e) =>
+                        setBulkTaxModal((prev) => ({
+                          ...prev,
+                          taxByRuleId: { ...prev.taxByRuleId, [rule.id]: e.target.value },
+                        }))
+                      }
+                      className="h-[30px] px-2 text-[11px] font-mono rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-strong)] shrink-0"
+                    >
+                      {BANKING_TAX_PRESETS.filter((p) => p.code).map((p) => (
+                        <option key={p.code} value={p.code}>{p.shortLabel}</option>
+                      ))}
+                    </select>
                   </div>
-                  <span className="font-mono font-semibold text-[var(--primary)] shrink-0">
-                    {getBankingTaxPreset(suggested.taxCode)?.shortLabel ?? suggested.taxCode}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 disabled={bulkTaxModal.busy}
-                onClick={() => setBulkTaxModal({ open: false, busy: false })}
+                onClick={() => setBulkTaxModal({ open: false, busy: false, taxByRuleId: {}, confirmedIds: {} })}
                 className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={bulkTaxModal.busy}
+                disabled={bulkTaxModal.busy || confirmedBulkTaxItems.length === 0}
                 onClick={confirmAssignDefaultTaxCodes}
-                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45"
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                {bulkTaxModal.busy ? 'Assigning…' : `Assign defaults (${blankTaxOperatingRules.length})`}
+                {bulkTaxModal.busy
+                  ? 'Assigning…'
+                  : confirmedBulkTaxItems.length === 0
+                    ? 'Confirm rules to assign'
+                    : `Assign confirmed (${confirmedBulkTaxItems.length})`}
               </button>
             </div>
           </div>

@@ -156,23 +156,42 @@ export function buildBankingTaxStamp(input: {
 
 const ACCOUNT_EXEMPT_OR_OUT_OF_SCOPE_RE = /\b(bank\s*fees?|service\s*charges?|bank\s*charges?|interest|loans?|mortgages?|property\s*tax|municipal\s*tax|insurance|payroll|wages?|salary|salaries|cpp|ei\b|income\s*tax|corporate\s*tax|dividends?|owner|shareholder|draws?|transfers?|retained\s*earnings|opening\s*balance)\b/i;
 const ACCOUNT_OUT_OF_SCOPE_RE = /\b(payroll|wages?|salary|salaries|cpp|ei\b|income\s*tax|corporate\s*tax|dividends?|owner|shareholder|draws?|transfers?|loan\s*principal|retained\s*earnings|opening\s*balance)\b/i;
+
+/**
+ * Unambiguous description / rule-pattern exempt & out-of-scope signals that apply
+ * even when mapped to a general operating GL account (e.g. "Calgary property tax TIPP"
+ * or "Deposit interest"). Intentionally EXCLUDES generic bank-rail words like
+ * "transfer" or "e-transfer" so customer e-Transfers to 4100 Service Revenue still
+ * default to taxable GST/HST.
+ */
+const DESC_PROPERTY_TAX_RE = /\b(property\s*tax|municipal\s*tax|tipp\b|tax\s*install?ment|city\s*tax|land\s*tax)\b/i;
+const DESC_INTEREST_RE = /\b(deposit\s*interest|interest\s*(income|earned|credit|paid|payment|charge)|savings\s*interest|credit\s*interest|bank\s*interest|loan\s*interest|mortgage\s*interest)\b/i;
+const DESC_INSURANCE_RE = /\b(insurance|wcb\b|wsib\b|workers?\s*comp)\b/i;
+const DESC_BANK_FEE_RE = /\b(bank\s*fees?|service\s*charges?|bank\s*charges?|monthly\s*(plan|account)\s*fee|nsf\s*fee|overdraft\s*fee|wire\s*fee|interac\s*fee)\b/i;
+const DESC_OUT_OF_SCOPE_RE = /\b(payroll|source\s*deductions?|receiver\s*general|cra\s*(remittance|tax|payroll|gst|hst|corp)|corporate\s*tax|income\s*tax|gst\s*remittance|hst\s*remittance|loan\s*principal|mortgage\s*payment|loan\s*payment|shareholder\s*loan|owner\s*draw|dividends?)\b/i;
+
 const MEALS_RE = /\b(meal|meals|entertainment|restaurant|dining|catering)\b/i;
+
+export type TaxSuggestionConfidence = 'high' | 'medium' | 'review';
 
 export interface SuggestedTaxDefault {
   taxCode: string;
   recoveryPercent: number;
   taxInclusive: boolean;
   reason: string;
+  confidence: TaxSuggestionConfidence;
 }
 
 /**
  * Pure, general default tax-code suggester driven by company province/registration,
- * selected GL account metadata, and transaction description.
+ * selected GL account metadata, and transaction/rule description.
  *
- * Account metadata (type, code, name, detailType) takes precedence over raw bank
- * description words (e.g. an Interac e-Transfer payment for 4100 Service Revenue
- * or a debit purchase for 6700 Meals must NOT be forced to OUT_OF_SCOPE just
- * because the bank memo contains "transfer" or "fee").
+ * - Account metadata (type, code, name, detailType) and unambiguous economic
+ *   description signals (property tax / TIPP, deposit interest, insurance, payroll,
+ *   CRA remittances, bank service charges, loans/mortgages) are evaluated cleanly.
+ * - Generic bank-rail words (e.g. "INTERAC E-TRANSFER", "TRANSFER") in a raw memo
+ *   NEVER override an operating revenue/expense account like 4100 Service Revenue
+ *   or 6700 Meals.
  */
 export function suggestDefaultTaxCode(input: {
   companyProvince?: string | null;
@@ -189,19 +208,17 @@ export function suggestDefaultTaxCode(input: {
   const code = (input.accountCode || '').trim();
   const isOperating = accountType === 'income' || accountType === 'expense';
 
-  // 1. Account-level exempt / out-of-scope rules (e.g. Bank Fees, Interest, Insurance,
-  //    Property Tax, Payroll, Loans, Equity, Transfers).
-  //    Only inspect raw bank description for exempt/out-of-scope when no operating
-  //    account metadata was provided.
-  const exemptSource = isOperating ? accountText : `${accountText} ${descriptionText}`;
+  // 1a. Account-level exempt / out-of-scope rules (Bank Fees, Interest, Insurance,
+  //     Property Tax, Payroll, Loans, Equity, Transfers).
+  const accountExemptSource = isOperating ? accountText : `${accountText} ${descriptionText}`;
   if (
-    ACCOUNT_EXEMPT_OR_OUT_OF_SCOPE_RE.test(exemptSource) ||
+    ACCOUNT_EXEMPT_OR_OUT_OF_SCOPE_RE.test(accountExemptSource) ||
     code.startsWith('24') ||
     code.startsWith('25') ||
     accountType === 'equity'
   ) {
     const isOutOfScope =
-      ACCOUNT_OUT_OF_SCOPE_RE.test(exemptSource) ||
+      ACCOUNT_OUT_OF_SCOPE_RE.test(accountExemptSource) ||
       code.startsWith('24') ||
       code.startsWith('25') ||
       accountType === 'equity';
@@ -210,9 +227,61 @@ export function suggestDefaultTaxCode(input: {
       recoveryPercent: 0,
       taxInclusive: true,
       reason: isOutOfScope
-        ? 'Defaulted to Out of scope (payroll, loan, equity, or transfer)'
-        : 'Defaulted to Exempt (interest, insurance, bank fees, or property tax)',
+        ? 'Out of scope (payroll, loan, equity, or transfer account)'
+        : 'Exempt (interest, insurance, bank fees, or property tax account)',
+      confidence: 'high',
     };
+  }
+
+  // 1b. Unambiguous description / rule-pattern exempt & out-of-scope signals even
+  //     when mapped to a general operating GL account (e.g. "Calgary property tax TIPP",
+  //     "Deposit interest", "Insurance", "Payroll", "CRA remittance").
+  if (descriptionText) {
+    if (DESC_OUT_OF_SCOPE_RE.test(descriptionText)) {
+      return {
+        taxCode: 'OUT_OF_SCOPE',
+        recoveryPercent: 0,
+        taxInclusive: true,
+        reason: 'Out of scope (payroll, government tax remittance, loan/mortgage, or shareholder/dividend)',
+        confidence: 'high',
+      };
+    }
+    if (DESC_PROPERTY_TAX_RE.test(descriptionText)) {
+      return {
+        taxCode: 'EXEMPT',
+        recoveryPercent: 0,
+        taxInclusive: true,
+        reason: 'Exempt (municipal / property tax — no GST/HST or ITC)',
+        confidence: 'high',
+      };
+    }
+    if (DESC_INTEREST_RE.test(descriptionText)) {
+      return {
+        taxCode: 'EXEMPT',
+        recoveryPercent: 0,
+        taxInclusive: true,
+        reason: 'Exempt (interest income / financial service — no GST/HST)',
+        confidence: 'high',
+      };
+    }
+    if (DESC_INSURANCE_RE.test(descriptionText)) {
+      return {
+        taxCode: 'EXEMPT',
+        recoveryPercent: 0,
+        taxInclusive: true,
+        reason: 'Exempt (insurance / WCB premium — no GST/HST ITC)',
+        confidence: 'high',
+      };
+    }
+    if (DESC_BANK_FEE_RE.test(descriptionText)) {
+      return {
+        taxCode: 'EXEMPT',
+        recoveryPercent: 0,
+        taxInclusive: true,
+        reason: 'Exempt (bank service fee — financial service)',
+        confidence: 'high',
+      };
+    }
   }
 
   // 2. Balance-sheet / non-operating accounts default to Out of scope.
@@ -222,6 +291,7 @@ export function suggestDefaultTaxCode(input: {
       recoveryPercent: 0,
       taxInclusive: true,
       reason: 'Balance-sheet / non-operating account default',
+      confidence: 'high',
     };
   }
 
@@ -232,6 +302,7 @@ export function suggestDefaultTaxCode(input: {
       recoveryPercent: 0,
       taxInclusive: true,
       reason: 'No active GST/HST registration or province configured in Tax Setup',
+      confidence: 'review',
     };
   }
 
@@ -244,16 +315,21 @@ export function suggestDefaultTaxCode(input: {
       recoveryPercent: 50,
       taxInclusive: true,
       reason: 'CRA 50% ITC limit on meals & entertainment',
+      confidence: 'high',
     };
   }
 
   // 5. Standard taxable operating revenue or expense -> company province default.
   if (isOperating) {
+    const isOtherOrMisc = /\b(other|misc|miscellaneous|uncategorized|general|suspense)\b/i.test(accountText);
     return {
       taxCode: defaultCode,
       recoveryPercent: 100,
       taxInclusive: true,
-      reason: `Company default (${input.companyProvince || 'Federal'} ${defaultCode})`,
+      reason: isOtherOrMisc
+        ? `Verify taxability — defaulted to ${input.companyProvince || 'Federal'} ${defaultCode}`
+        : `Company default (${input.companyProvince || 'Federal'} ${defaultCode})`,
+      confidence: isOtherOrMisc ? 'review' : 'medium',
     };
   }
 
@@ -262,6 +338,7 @@ export function suggestDefaultTaxCode(input: {
     recoveryPercent: 0,
     taxInclusive: true,
     reason: 'Balance-sheet / non-operating account default',
+    confidence: 'review',
   };
 }
 
