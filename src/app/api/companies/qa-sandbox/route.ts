@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
 import { db } from '@/lib/db';
-import { safeErrorResponse } from '@/lib/api/safe-error';
+import { purgeCompany } from '@/lib/delete-company';
 
 export const dynamic = 'force-dynamic';
 
 const QA_SANDBOX_LEGAL_NAME = 'FICTIONAL QA SANDBOX — NOT A REGISTERED BUSINESS';
 const QA_SANDBOX_NAME = 'LedgerPro QA Sandbox — Northern Pines Ltd.';
+const SANDBOX_TX_OPTS = { maxWait: 10_000, timeout: 30_000 } as const;
 
 function computeAprMarFiscalYear(now: Date): { fyStart: Date; fyEnd: Date } {
   const y = now.getUTCFullYear();
@@ -14,6 +15,22 @@ function computeAprMarFiscalYear(now: Date): { fyStart: Date; fyEnd: Date } {
   const fyStart = new Date(Date.UTC(startYear, 3, 1, 0, 0, 0, 0)); // Apr 1
   const fyEnd = new Date(Date.UTC(startYear + 1, 2, 31, 23, 59, 59, 999)); // Mar 31
   return { fyStart, fyEnd };
+}
+
+function formatSandboxError(err: unknown, fallback: string): { error: string; code: string } {
+  const e = err as { code?: string; message?: string } | null;
+  const prismaCode = typeof e?.code === 'string' && /^P\d{4}$/.test(e.code) ? e.code : null;
+  if (prismaCode) {
+    return {
+      error: `${fallback} (DB error ${prismaCode}). Please retry — any partial transaction was rolled back automatically.`,
+      code: prismaCode,
+    };
+  }
+  const msg = typeof e?.message === 'string' ? e.message : '';
+  if (msg && msg.length < 180 && !/prisma|select |insert |update |delete |postgresql/i.test(msg)) {
+    return { error: `${fallback}: ${msg}`, code: 'SANDBOX_ERROR' };
+  }
+  return { error: fallback, code: 'SANDBOX_ERROR' };
 }
 
 async function findUserSandbox(userId: string) {
@@ -44,15 +61,16 @@ async function seedSandboxCompany(userId: string) {
   const { fyStart, fyEnd } = computeAprMarFiscalYear(now);
   const trialEndsAt = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
 
-  return db.$transaction(async (tx) => {
-    const freePlan = await tx.plan.findFirst({
-      where: { monthlyPrice: 0, annualPrice: 0 },
-      orderBy: { id: 'asc' },
-    });
-    if (!freePlan) {
-      throw new Error('Zero-price Free Trial plan is not configured.');
-    }
+  // Resolve Free Trial plan outside the transaction to minimize transaction duration.
+  const freePlan =
+    (await db.plan.findFirst({ where: { name: 'Free Trial' } })) ??
+    (await db.plan.findFirst({ where: { monthlyPrice: 0 }, orderBy: { id: 'asc' } })) ??
+    (await db.plan.findFirst({ orderBy: { monthlyPrice: 'asc' } }));
+  if (!freePlan) {
+    throw new Error('No subscription plan found in database.');
+  }
 
+  return db.$transaction(async (tx) => {
     const company = await tx.company.create({
       data: {
         name: QA_SANDBOX_NAME,
@@ -87,66 +105,61 @@ async function seedSandboxCompany(userId: string) {
       },
     });
 
-    const coaDefs: Array<{ code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'income' | 'expense'; subType?: string | null; balance: number }> = [
-      { code: '1010', name: 'QA Operating Chequing', type: 'asset', subType: 'current_asset', balance: 15000 },
-      { code: '1100', name: 'Accounts Receivable', type: 'asset', subType: 'current_asset', balance: 0 },
-      { code: '2100', name: 'QA Business Credit Card', type: 'liability', subType: 'credit_card', balance: 0 },
-      { code: '2200', name: 'Accounts Payable', type: 'liability', subType: 'current_liability', balance: 0 },
-      { code: '2300', name: 'GST/HST Payable', type: 'liability', subType: 'current_liability', balance: 0 },
-      { code: '2310', name: 'GST/HST Paid on Purchases (ITC)', type: 'asset', subType: 'current_asset', balance: 0 },
-      { code: '3000', name: 'Share Capital', type: 'equity', subType: 'common_shares', balance: 15000 },
-      { code: '3100', name: 'Retained Earnings', type: 'equity', subType: 'retained_earnings', balance: 0 },
-      { code: '4100', name: 'Service Revenue', type: 'income', subType: null, balance: 0 },
-      { code: '6400', name: 'Utilities', type: 'expense', subType: null, balance: 0 },
-      { code: '6600', name: 'Marketing & Advertising', type: 'expense', subType: null, balance: 0 },
-      { code: '6700', name: 'Meals & Entertainment', type: 'expense', subType: null, balance: 0 },
-      { code: '6800', name: 'Office Supplies', type: 'expense', subType: null, balance: 0 },
-      { code: '6900', name: 'Bank Fees', type: 'expense', subType: null, balance: 0 },
-    ];
+    // Batch-insert Chart of Accounts in a single query (instead of 14 sequential round-trips).
+    await tx.chartOfAccount.createMany({
+      data: [
+        { companyId: company.id, code: '1010', name: 'QA Operating Chequing', type: 'asset', subType: 'current_asset', balance: 15000, active: true },
+        { companyId: company.id, code: '1100', name: 'Accounts Receivable', type: 'asset', subType: 'current_asset', balance: 0, active: true },
+        { companyId: company.id, code: '2100', name: 'QA Business Credit Card', type: 'liability', subType: 'credit_card', balance: 0, active: true },
+        { companyId: company.id, code: '2200', name: 'Accounts Payable', type: 'liability', subType: 'current_liability', balance: 0, active: true },
+        { companyId: company.id, code: '2300', name: 'GST/HST Payable', type: 'liability', subType: 'current_liability', balance: 0, active: true },
+        { companyId: company.id, code: '2310', name: 'GST/HST Paid on Purchases (ITC)', type: 'asset', subType: 'current_asset', balance: 0, active: true },
+        { companyId: company.id, code: '3000', name: 'Share Capital', type: 'equity', subType: 'common_shares', balance: 15000, active: true },
+        { companyId: company.id, code: '3100', name: 'Retained Earnings', type: 'equity', subType: 'retained_earnings', balance: 0, active: true },
+        { companyId: company.id, code: '4100', name: 'Service Revenue', type: 'income', subType: null, balance: 0, active: true },
+        { companyId: company.id, code: '6400', name: 'Utilities', type: 'expense', subType: null, balance: 0, active: true },
+        { companyId: company.id, code: '6600', name: 'Marketing & Advertising', type: 'expense', subType: null, balance: 0, active: true },
+        { companyId: company.id, code: '6700', name: 'Meals & Entertainment', type: 'expense', subType: null, balance: 0, active: true },
+        { companyId: company.id, code: '6800', name: 'Office Supplies', type: 'expense', subType: null, balance: 0, active: true },
+        { companyId: company.id, code: '6900', name: 'Bank Fees', type: 'expense', subType: null, balance: 0, active: true },
+      ] as any,
+    });
 
-    const coaByCode = new Map<string, string>();
-    for (const def of coaDefs) {
-      const created = await tx.chartOfAccount.create({
+    const taxAccounts = await tx.chartOfAccount.findMany({
+      where: { companyId: company.id, code: { in: ['2300', '2310'] } },
+      select: { id: true, code: true },
+    });
+    const coa2300Id = taxAccounts.find((a) => a.code === '2300')?.id ?? null;
+    const coa2310Id = taxAccounts.find((a) => a.code === '2310')?.id ?? null;
+
+    const [chq, cc] = await Promise.all([
+      tx.financialAccount.create({
         data: {
           companyId: company.id,
-          code: def.code,
-          name: def.name,
-          type: def.type as any,
-          subType: (def.subType ?? null) as any,
-          balance: def.balance,
-          active: true,
+          name: 'QA Chequing (··1010)',
+          kind: 'checking',
+          institution: 'RBC',
+          mask: '1010',
+          currency: 'CAD',
+          currentBalance: 15000,
+          glAccountCode: '1010',
+          syncStatus: 'manual',
         },
-      });
-      coaByCode.set(def.code, created.id);
-    }
-
-    const chq = await tx.financialAccount.create({
-      data: {
-        companyId: company.id,
-        name: 'QA Chequing (··1010)',
-        kind: 'checking',
-        institution: 'RBC',
-        mask: '1010',
-        currency: 'CAD',
-        currentBalance: 15000,
-        glAccountCode: '1010',
-        syncStatus: 'manual',
-      },
-    });
-
-    const cc = await tx.financialAccount.create({
-      data: {
-        companyId: company.id,
-        name: 'QA Mastercard (··2100)',
-        kind: 'creditcard',
-        institution: 'RBC',
-        mask: '2100',
-        currency: 'CAD',
-        currentBalance: 0,
-        glAccountCode: '2100',
-        syncStatus: 'manual',
-      },
-    });
+      }),
+      tx.financialAccount.create({
+        data: {
+          companyId: company.id,
+          name: 'QA Mastercard (··2100)',
+          kind: 'creditcard',
+          institution: 'RBC',
+          mask: '2100',
+          currency: 'CAD',
+          currentBalance: 0,
+          glAccountCode: '2100',
+          syncStatus: 'manual',
+        },
+      }),
+    ]);
 
     await tx.companyTaxConfiguration.create({
       data: {
@@ -154,8 +167,8 @@ async function seedSandboxCompany(userId: string) {
         enabled: true,
         defaultPriceMode: 'inclusive',
         requireJurisdictionEvidence: false,
-        gstHstOutputAccountId: coaByCode.get('2300')!,
-        gstHstRecoverableAccountId: coaByCode.get('2310')!,
+        gstHstOutputAccountId: coa2300Id,
+        gstHstRecoverableAccountId: coa2310Id,
         configuredById: userId,
         configuredAt: now,
       },
@@ -284,7 +297,7 @@ async function seedSandboxCompany(userId: string) {
     });
 
     return company;
-  });
+  }, SANDBOX_TX_OPTS);
 }
 
 /** GET /api/companies/qa-sandbox — check whether the caller has a QA sandbox company. */
@@ -301,7 +314,9 @@ export async function GET() {
         : { exists: false, companyId: null, companyName: null },
     });
   } catch (err) {
-    return safeErrorResponse(err, 'Failed to check QA sandbox status');
+    console.error('[qa-sandbox] GET error:', err);
+    const { error, code } = formatSandboxError(err, 'Failed to check QA sandbox status');
+    return NextResponse.json({ error, code }, { status: 500 });
   }
 }
 
@@ -317,7 +332,6 @@ export async function POST(req: NextRequest) {
 
     const existing = await findUserSandbox(userId);
     if (existing && !reset) {
-      // Refresh trial so the existing sandbox stays usable.
       const trialEndsAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
       await db.subscription.updateMany({
         where: { companyId: existing.id },
@@ -329,11 +343,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (existing && reset) {
-      // Double-check strict fictional marker before deleting.
       if (existing.legalName !== QA_SANDBOX_LEGAL_NAME) {
         return NextResponse.json({ error: 'Refused: target company is not a QA sandbox.' }, { status: 403 });
       }
-      await db.company.delete({ where: { id: existing.id } });
+      await db.$transaction(async (tx: any) => {
+        await purgeCompany(tx, existing.id);
+      }, SANDBOX_TX_OPTS);
     }
 
     const created = await seedSandboxCompany(userId);
@@ -342,7 +357,9 @@ export async function POST(req: NextRequest) {
       { status: 201 },
     );
   } catch (err) {
-    return safeErrorResponse(err, 'Failed to create QA sandbox company');
+    console.error('[qa-sandbox] POST error:', err);
+    const { error, code } = formatSandboxError(err, 'Failed to create QA sandbox company');
+    return NextResponse.json({ error, code }, { status: 500 });
   }
 }
 
@@ -361,9 +378,13 @@ export async function DELETE() {
       return NextResponse.json({ error: 'Refused: target company is not a QA sandbox.' }, { status: 403 });
     }
 
-    await db.company.delete({ where: { id: existing.id } });
+    await db.$transaction(async (tx: any) => {
+      await purgeCompany(tx, existing.id);
+    }, SANDBOX_TX_OPTS);
     return NextResponse.json({ data: { deleted: true, companyId: existing.id } });
   } catch (err) {
-    return safeErrorResponse(err, 'Failed to delete QA sandbox company');
+    console.error('[qa-sandbox] DELETE error:', err);
+    const { error, code } = formatSandboxError(err, 'Failed to delete QA sandbox company');
+    return NextResponse.json({ error, code }, { status: 500 });
   }
 }
