@@ -18,12 +18,18 @@ function computeAprMarFiscalYear(now: Date): { fyStart: Date; fyEnd: Date } {
 }
 
 function formatSandboxError(err: unknown, fallback: string): { error: string; code: string } {
-  const e = err as { code?: string; message?: string } | null;
+  const e = err as { name?: string; code?: string; message?: string } | null;
   const prismaCode = typeof e?.code === 'string' && /^P\d{4}$/.test(e.code) ? e.code : null;
   if (prismaCode) {
     return {
       error: `${fallback} (DB error ${prismaCode}). Please retry — any partial transaction was rolled back automatically.`,
       code: prismaCode,
+    };
+  }
+  if (e?.name === 'PrismaClientValidationError') {
+    return {
+      error: `${fallback} (schema validation error). Please check server logs.`,
+      code: 'PRISMA_VALIDATION_ERROR',
     };
   }
   const msg = typeof e?.message === 'string' ? e.message : '';
@@ -105,12 +111,12 @@ async function seedSandboxCompany(userId: string) {
       },
     });
 
-    // Batch-insert Chart of Accounts in a single query (instead of 14 sequential round-trips).
+    // Batch-insert Chart of Accounts in a single strictly-typed query (no `as any`).
     await tx.chartOfAccount.createMany({
       data: [
         { companyId: company.id, code: '1010', name: 'QA Operating Chequing', type: 'asset', subType: 'current_asset', balance: 15000, active: true },
         { companyId: company.id, code: '1100', name: 'Accounts Receivable', type: 'asset', subType: 'current_asset', balance: 0, active: true },
-        { companyId: company.id, code: '2100', name: 'QA Business Credit Card', type: 'liability', subType: 'credit_card', balance: 0, active: true },
+        { companyId: company.id, code: '2100', name: 'QA Business Credit Card', type: 'liability', subType: 'current_liability', balance: 0, active: true },
         { companyId: company.id, code: '2200', name: 'Accounts Payable', type: 'liability', subType: 'current_liability', balance: 0, active: true },
         { companyId: company.id, code: '2300', name: 'GST/HST Payable', type: 'liability', subType: 'current_liability', balance: 0, active: true },
         { companyId: company.id, code: '2310', name: 'GST/HST Paid on Purchases (ITC)', type: 'asset', subType: 'current_asset', balance: 0, active: true },
@@ -122,7 +128,7 @@ async function seedSandboxCompany(userId: string) {
         { companyId: company.id, code: '6700', name: 'Meals & Entertainment', type: 'expense', subType: null, balance: 0, active: true },
         { companyId: company.id, code: '6800', name: 'Office Supplies', type: 'expense', subType: null, balance: 0, active: true },
         { companyId: company.id, code: '6900', name: 'Bank Fees', type: 'expense', subType: null, balance: 0, active: true },
-      ] as any,
+      ],
     });
 
     const taxAccounts = await tx.chartOfAccount.findMany({

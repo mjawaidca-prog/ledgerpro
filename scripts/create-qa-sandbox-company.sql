@@ -89,7 +89,7 @@ BEGIN
   FROM (VALUES
     ('1010', 'QA Operating Chequing', 'asset', 'current_asset', 15000),
     ('1100', 'Accounts Receivable', 'asset', 'current_asset', 0),
-    ('2100', 'QA Business Credit Card', 'liability', 'credit_card', 0),
+    ('2100', 'QA Business Credit Card', 'liability', 'current_liability', 0),
     ('2200', 'Accounts Payable', 'liability', 'current_liability', 0),
     ('2300', 'GST/HST Payable', 'liability', 'current_liability', 0),
     ('2310', 'GST/HST Paid on Purchases (ITC)', 'asset', 'current_asset', 0),
