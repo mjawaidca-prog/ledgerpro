@@ -9,8 +9,11 @@ describe('Tax-7: Front-end QA Sandbox Company & Historical GL-Only Tax Base Anno
     expect(apiSrc).toContain('FICTIONAL QA SANDBOX');
     expect(apiSrc).toContain('LedgerPro QA Sandbox');
     expect(apiSrc).toContain('computeAprMarFiscalYear');
-    expect(apiSrc).toContain("gstHstOutputAccountId: coaByCode.get('2300')!");
-    expect(apiSrc).toContain("gstHstRecoverableAccountId: coaByCode.get('2310')!");
+    expect(apiSrc).toContain('chartOfAccount.createMany');
+    expect(apiSrc).toContain('timeout: 30_000');
+    expect(apiSrc).toContain('purgeCompany(tx, existing.id)');
+    expect(apiSrc).toContain('gstHstOutputAccountId: coa2300Id');
+    expect(apiSrc).toContain('gstHstRecoverableAccountId: coa2310Id');
     expect(apiSrc).toContain('Refused: target company is not a QA sandbox.');
     expect(apiSrc).toContain('export async function DELETE');
 

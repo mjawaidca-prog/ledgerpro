@@ -285,7 +285,7 @@ export async function GET(req: NextRequest) {
         credit: Number(line.credit),
       });
     }
-    const cashFlow = buildMonthlyIncomeExpenseSeries(chartYear, glMetricRows, [], activeFy.start);
+    const cashFlow = buildMonthlyIncomeExpenseSeries(chartYear, glMetricRows, [], activeFy.start, activeFy.end);
 
     // ─── Top Expenses (period-scoped GL activity) ───
     const topExpenses = expenseAccounts

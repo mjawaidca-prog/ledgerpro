@@ -110,10 +110,15 @@ describe('Tax-6: Merchant/foreign platform review, CSV YYYYMMDD parser, row Dele
       expect(octSep[0].month).toBe('Oct');
       expect(octSep[11].month).toBe('Sep');
 
-      const aprMar = buildMonthlyIncomeExpenseSeries(2026, [], [], '2026-04-01');
+      const aprMar = buildMonthlyIncomeExpenseSeries(2026, [], [], '2026-04-01', '2027-03-31');
       expect(aprMar).toHaveLength(12);
       expect(aprMar[0].month).toBe('Apr');
       expect(aprMar[11].month).toBe('Mar');
+
+      const shortFirstFy = buildMonthlyIncomeExpenseSeries(2026, [], [], '2026-01-01', '2026-09-30');
+      expect(shortFirstFy).toHaveLength(9);
+      expect(shortFirstFy[0].month).toBe('Jan');
+      expect(shortFirstFy[8].month).toBe('Sep');
     });
 
     it('renders all 12 XAxis labels on Dashboard chart with interval={0}', () => {
