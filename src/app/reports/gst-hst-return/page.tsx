@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Alert } from '@/components/ui/Alert';
 import { money, moneySigned } from '@/lib/money';
 import { ReportDateInput } from '@/components/reports/ReportDateInput';
+import { BANKING_TAX_PRESETS } from '@/lib/banking/tax-presets';
 import { Loader2, Download, ChevronDown, ChevronRight, Landmark, AlertTriangle, CheckCircle2, Scale, FileCheck } from 'lucide-react';
 
 const LINE_ORDER = ['101', '103', '104', '105', '106', '107', '108', '109', '110', '111', '112', '113', '114', '115'] as const;
@@ -81,6 +82,18 @@ export default function GstHstReturnPage() {
   const [adjSaving, setAdjSaving] = useState(false);
   const [adjMsg, setAdjMsg] = useState<string | null>(null);
   const [adjError, setAdjError] = useState<string | null>(null);
+  const [annotateModal, setAnnotateModal] = useState<{
+    entryId: string;
+    date: string;
+    description: string;
+    taxAmount: number;
+    direction: 'sale' | 'purchase';
+    taxCode: string;
+    taxableBase: string;
+    reason: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
 
   const load = useCallback(async (f?: string, t?: string) => {
     setLoading(true); setError(null); setFiledMsg(null); setAdjMsg(null); setAdjError(null);
@@ -463,7 +476,33 @@ export default function GstHstReturnPage() {
                                   {item.status === 'gl_only' && <Badge variant="pending">GL only</Badge>}
                                   {item.status === 'excluded' && <Badge variant="draft">Excluded</Badge>}
                                 </td>
-                                <td className="py-1.5 text-[var(--text-muted)]">{item.reason}</td>
+                                <td className="py-1.5 text-[var(--text-muted)]">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span>{item.reason}</span>
+                                    {item.status === 'gl_only' && item.entryId && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAnnotateModal({
+                                            entryId: item.entryId,
+                                            date: item.date,
+                                            description: item.description || item.source,
+                                            taxAmount: Number(item.taxAmount) || 0,
+                                            direction: check.id === '106' ? 'purchase' : 'sale',
+                                            taxCode: 'GST5',
+                                            taxableBase: item.taxableBase != null ? String(item.taxableBase) : '',
+                                            reason: '',
+                                            busy: false,
+                                            error: null,
+                                          })
+                                        }
+                                        className="text-[11px] font-medium text-[var(--primary)] hover:underline whitespace-nowrap"
+                                      >
+                                        Assign base &amp; reason
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -594,6 +633,118 @@ export default function GstHstReturnPage() {
           </Card>
         )}
       </div>
+
+      {annotateModal && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="annotate-gl-tax-title"
+          onClick={() => !annotateModal.busy && setAnnotateModal(null)}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-lg w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="annotate-gl-tax-title" className="text-base font-semibold text-[var(--text-strong)]">
+              Assign Taxable Base &amp; Reason (Audit-Only)
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Records a reviewed tax-engine snapshot for this historical GL-only line. This <strong>does not modify or rewrite the posted Journal Entry</strong> — it attaches audit detail for the GST/HST return tie-out.
+            </p>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs font-mono space-y-1">
+              <div>Date: <strong>{annotateModal.date}</strong></div>
+              <div className="truncate">Description: <strong>{annotateModal.description}</strong></div>
+              <div>Posted GL Tax: <strong>{moneySigned(annotateModal.taxAmount)}</strong> ({annotateModal.direction === 'purchase' ? 'Line 106 ITC' : 'Line 103 Output'})</div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="field">
+                <label className="text-xs font-medium">Tax Code</label>
+                <select
+                  className="input mt-1"
+                  value={annotateModal.taxCode}
+                  onChange={(e) => setAnnotateModal((prev) => (prev ? { ...prev, taxCode: e.target.value } : null))}
+                >
+                  {BANKING_TAX_PRESETS.filter((p) => p.code).map((p) => (
+                    <option key={p.code} value={p.code}>{p.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="text-xs font-medium">Taxable Base ($)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="input mt-1 font-mono"
+                  placeholder="e.g. 43772.39"
+                  value={annotateModal.taxableBase}
+                  onChange={(e) => setAnnotateModal((prev) => (prev ? { ...prev, taxableBase: e.target.value } : null))}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label className="text-xs font-medium">Accountant Review Reason</label>
+              <input
+                type="text"
+                className="input mt-1"
+                placeholder="e.g. Historical manual GST adjustment verified against merchant statement"
+                value={annotateModal.reason}
+                onChange={(e) => setAnnotateModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
+              />
+            </div>
+            {annotateModal.error && (
+              <div className="text-xs text-[var(--danger)]" role="alert">{annotateModal.error}</div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={annotateModal.busy}
+                onClick={() => setAnnotateModal(null)}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  annotateModal.busy ||
+                  !annotateModal.taxCode ||
+                  annotateModal.taxableBase === '' ||
+                  Number(annotateModal.taxableBase) < 0 ||
+                  annotateModal.reason.trim().length < 3
+                }
+                onClick={async () => {
+                  setAnnotateModal((prev) => (prev ? { ...prev, busy: true, error: null } : null));
+                  try {
+                    const res = await fetch('/api/reports/gst-hst-return/annotate', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        entryId: annotateModal.entryId,
+                        taxCode: annotateModal.taxCode,
+                        taxableBase: Number(annotateModal.taxableBase),
+                        taxAmount: annotateModal.taxAmount,
+                        direction: annotateModal.direction,
+                        reason: annotateModal.reason.trim(),
+                      }),
+                    });
+                    const json = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(json?.error || 'Failed to save annotation');
+                    setAnnotateModal(null);
+                    load(from || undefined, to || undefined);
+                  } catch (e: any) {
+                    setAnnotateModal((prev) => (prev ? { ...prev, busy: false, error: e?.message || 'Save failed' } : null));
+                  }
+                }}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--primary)] text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {annotateModal.busy ? 'Saving…' : 'Save audit snapshot'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

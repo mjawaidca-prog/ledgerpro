@@ -143,6 +143,8 @@ export interface GstReconciliationDrillItem {
   taxAmount: number;
   status: 'included' | 'gl_only' | 'excluded';
   reason: string;
+  entryId?: string;
+  accountCode?: string;
 }
 
 export interface GstReconciliationCheck {
@@ -381,6 +383,8 @@ function buildReconciliations(input: BuildGstWorksheetInput, continuity: GstCont
         const isReduction = g.amount < 0;
         out.push({
           id: `gl-${g.lineId}`,
+          entryId: g.entryId,
+          accountCode: g.accountCode,
           date: g.date,
           source: `GL ${g.accountCode}`,
           description: g.description || `Journal entry ${g.entryId.slice(-6)}`,
