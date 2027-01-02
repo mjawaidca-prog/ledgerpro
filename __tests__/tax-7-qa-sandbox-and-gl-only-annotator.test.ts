@@ -10,6 +10,7 @@ describe('Tax-7: Front-end QA Sandbox Company & Historical GL-Only Tax Base Anno
     expect(apiSrc).toContain('LedgerPro QA Sandbox');
     expect(apiSrc).toContain('computeAprMarFiscalYear');
     expect(apiSrc).toContain('chartOfAccount.createMany');
+    expect(apiSrc).not.toContain("'credit_card'");
     expect(apiSrc).toContain('timeout: 30_000');
     expect(apiSrc).toContain('purgeCompany(tx, existing.id)');
     expect(apiSrc).toContain('gstHstOutputAccountId: coa2300Id');
