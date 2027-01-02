@@ -1037,16 +1037,33 @@ export default function BankingPage() {
     } finally { setBulkBusy(false); }
   }
 
-  async function deleteTransaction(txId: string) {
-    if (!window.confirm('Delete this transaction? This cannot be undone.')) return;
+  const [deleteRowModal, setDeleteRowModal] = useState<{
+    tx: Transaction;
+    busy: boolean;
+  } | null>(null);
+
+  function deleteTransaction(txId: string) {
+    const target = transactions.find((t) => t.id === txId);
+    if (!target) return;
+    setDeleteRowModal({ tx: target, busy: false });
+  }
+
+  async function confirmDeleteRow() {
+    if (!deleteRowModal) return;
+    const tx = deleteRowModal.tx;
+    setDeleteRowModal((prev) => (prev ? { ...prev, busy: true } : null));
     try {
-      const res = await fetchWithTenantHeaders(`/api/transactions/${txId}`, { method: 'DELETE' });
-      const json = await res.json();
+      const res = await fetchWithTenantHeaders(`/api/transactions/${tx.id}`, { method: 'DELETE' });
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Delete failed');
-      setToast({ message: 'Transaction deleted.', type: 'success' });
-      fetchTransactions();
-      fetchAccounts();
+      setDeleteRowModal(null);
+      setToast({
+        message: `Deleted "${tx.merchant || tx.description}" (${moneySigned(Number(tx.amount))}).`,
+        type: 'success',
+      });
+      await Promise.all([fetchTransactions(), fetchAccounts()]);
     } catch (e) {
+      setDeleteRowModal((prev) => (prev ? { ...prev, busy: false } : null));
       setToast({ message: e instanceof Error ? e.message : 'Failed to delete', type: 'danger' });
     }
   }
@@ -2454,18 +2471,26 @@ export default function BankingPage() {
                               <option key={p.code || 'none'} value={p.code}>{p.shortLabel}</option>
                             ))}
                           </select>
-                          {previewStamp && (previewStamp.taxAmount ?? 0) > 0 && (
-                            <div
-                              className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate"
-                              title={`Tax ${money(previewStamp.taxAmount ?? 0)} · Recoverable ${money(previewStamp.recoverableAmount)} (${previewStamp.recoveryPercent}%) · Net ${money(previewStamp.netAmount)}`}
-                            >
-                              {Number(tx.amount) < 0
-                                ? previewStamp.recoveryPercent > 0 && previewStamp.recoveryPercent < 100
-                                  ? `ITC (${previewStamp.recoveryPercent}%) ${money(previewStamp.recoverableAmount)}`
-                                  : `ITC ${money(previewStamp.recoverableAmount)}`
-                                : `GST ${money(previewStamp.taxAmount ?? 0)}`}
+                          {previewStamp && (previewStamp.taxAmount ?? 0) > 0 ? (() => {
+                            const isExpense = Number(tx.amount) < 0;
+                            const label = isExpense
+                              ? previewStamp.recoveryPercent > 0 && previewStamp.recoveryPercent < 100
+                                ? `ITC (${previewStamp.recoveryPercent}%) ${money(previewStamp.recoverableAmount)}`
+                                : `ITC ${money(previewStamp.recoverableAmount)}`
+                              : `GST/HST ${money(previewStamp.taxAmount ?? 0)}`;
+                            const tooltip = isExpense
+                              ? `ITC recoverable ${money(previewStamp.recoverableAmount)} (${previewStamp.recoveryPercent}% of ${money(previewStamp.taxAmount ?? 0)}) · Net expense ${money(previewStamp.netAmount)}`
+                              : `GST/HST collected ${money(previewStamp.taxAmount ?? 0)} · Net revenue ${money(previewStamp.netAmount)}`;
+                            return (
+                              <div className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate" title={tooltip}>
+                                {label}
+                              </div>
+                            );
+                          })() : draftTax && previewStamp && (previewStamp.taxAmount ?? 0) === 0 ? (
+                            <div className="text-[10px] font-mono text-[var(--text-faint)] mt-0.5 truncate" title={`${getBankingTaxPreset(draftTax)?.label ?? draftTax} — no GST/HST or ITC`}>
+                              No tax
                             </div>
-                          )}
+                          ) : null}
                         </div>
                       );
                     })() : tx.taxCode ? (
@@ -3067,6 +3092,51 @@ export default function BankingPage() {
             <div className="flex justify-end gap-2 mt-5">
               <button onClick={() => setUndoTarget(null)} className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)]">Cancel</button>
               <button onClick={() => undoImport(undoTarget)} className="text-sm px-4 h-[36px] rounded-md bg-[var(--danger)] text-white">Undo import</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {deleteRowModal && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-row-modal-title"
+          onClick={() => !deleteRowModal.busy && setDeleteRowModal(null)}
+        >
+          <div
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="delete-row-modal-title" className="text-base font-semibold text-[var(--text-strong)]">
+              Delete this bank transaction?
+            </h3>
+            <p className="text-sm text-[var(--text-muted)]">
+              This removes the selected transaction permanently from your bank feed queue. Posted or reconciled rows are protected on the server and should be voided/reversed in the Journal instead.
+            </p>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs space-y-1 font-mono">
+              <div>Date: <strong>{String(deleteRowModal.tx.date).slice(0, 10)}</strong></div>
+              <div className="truncate">Description: <strong>{deleteRowModal.tx.merchant || deleteRowModal.tx.description}</strong></div>
+              <div>Account: <strong>{deleteRowModal.tx.account?.name ?? 'Bank account'}</strong></div>
+              <div>Amount: <strong>{moneySigned(Number(deleteRowModal.tx.amount))}</strong> · Status: <strong>{deleteRowModal.tx.status}</strong></div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleteRowModal.busy}
+                onClick={() => setDeleteRowModal(null)}
+                className="text-sm px-4 h-[36px] rounded-md border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteRowModal.busy}
+                onClick={confirmDeleteRow}
+                className="text-sm font-medium px-4 h-[36px] rounded-md bg-[var(--danger)] text-white disabled:opacity-45"
+              >
+                {deleteRowModal.busy ? 'Deleting…' : 'Delete transaction'}
+              </button>
             </div>
           </div>
         </div>

@@ -439,7 +439,14 @@ export default function DashboardPage() {
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-                    <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
+                    <XAxis
+                      dataKey="month"
+                      interval={0}
+                      padding={{ left: 6, right: 6 }}
+                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
                     <YAxis tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false}
                       tickFormatter={(v: number) => v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`} />
                     <Tooltip content={<ChartTooltip />} />

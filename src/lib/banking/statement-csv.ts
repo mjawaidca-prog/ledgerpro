@@ -50,26 +50,42 @@ export function parseStatementMoney(value: string | null | undefined): number {
 export function parseStatementDate(value: string, format: string): string | null {
   const v = value.trim();
   if (!v) return null;
-  const digits = v.match(/\d+/g) ?? [];
-  if (digits.length < 3) return null;
 
   let year: number, month: number, day: number;
-  switch (format) {
-    case 'MDY':
-    case 'MM_DD_YYYY':
-      month = Number(digits[0]); day = Number(digits[1]); year = Number(digits[2]);
-      break;
-    case 'DD_MM_YYYY':
-      day = Number(digits[0]); month = Number(digits[1]); year = Number(digits[2]);
-      break;
-    case 'YYYYMMDD':
-    case 'YYYY_MM_DD':
-    default:
-      year = Number(digits[0]); month = Number(digits[1]); day = Number(digits[2]);
-      break;
+  const compact8 = v.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (compact8 && (format === 'YYYYMMDD' || format === 'YYYY_MM_DD')) {
+    year = Number(compact8[1]);
+    month = Number(compact8[2]);
+    day = Number(compact8[3]);
+  } else {
+    const digits = v.match(/\d+/g) ?? [];
+    if (digits.length < 3) return null;
+
+    switch (format) {
+      case 'MDY':
+      case 'MM_DD_YYYY':
+        month = Number(digits[0]); day = Number(digits[1]); year = Number(digits[2]);
+        break;
+      case 'DD_MM_YYYY':
+        day = Number(digits[0]); month = Number(digits[1]); year = Number(digits[2]);
+        break;
+      case 'YYYYMMDD':
+      case 'YYYY_MM_DD':
+      default:
+        year = Number(digits[0]); month = Number(digits[1]); day = Number(digits[2]);
+        break;
+    }
   }
   if (year < 100) year += 2000;
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${year}-${pad(month)}-${pad(day)}`;
 }
